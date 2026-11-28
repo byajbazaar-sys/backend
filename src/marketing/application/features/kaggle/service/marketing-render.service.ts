@@ -13,6 +13,7 @@ import {
   RenderClipSpec,
   RenderJob,
   WorkerSessionPayload,
+  AiVoiceLaneStatus,
   BUSY_RENDER_STATUSES,
   EAssetStatus,
   ECampaignStatus,
@@ -84,6 +85,7 @@ import {
   buildFastReelNotebook,
   buildWorkerNotebook,
   buildWorkerSessionNotebook,
+  WORKER_NOTEBOOK_VERSION,
   buildVoiceWorkerNotebook,
   VoiceNotebookJob,
   modelCacheContents,
@@ -217,6 +219,24 @@ function sceneImageTarget(campaign: MarketingCampaign, scene: MarketingScene): I
 }
 
 /** Image indexes a job still has to deliver. */
+/** The voice lane state a worker reported (unchecked input) → the stored shape; null when absent or not an object. */
+export function laneStatus(raw: unknown): AiVoiceLaneStatus | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const num = (v: unknown): number | null =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 10) / 10 : null;
+  const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
+  return {
+    engine: typeof r.engine === 'string' ? r.engine.slice(0, 20) : 'unknown',
+    connected: r.connected === true,
+    warmSeconds: num(r.warmSeconds),
+    firstAudioSeconds: num(r.firstAudioSeconds),
+    spoken: count(r.spoken),
+    failed: count(r.failed),
+    error: typeof r.error === 'string' ? r.error.slice(0, 300) : null,
+  };
+}
+
 /** Whole seconds since `at` (null when unknown). */
 function secondsSince(at?: Date | string | null): number | null {
   const ms = at ? new Date(at).getTime() : NaN;
@@ -876,7 +896,10 @@ export class MarketingRenderService {
       workerId,
       slot,
       status: ERenderJobStatus.Starting,
-      payload: { clips: [], session: { state: 'starting', jobsRun: 0, forAssistant } },
+      payload: {
+        clips: [],
+        session: { state: 'starting', jobsRun: 0, forAssistant, notebookVersion: WORKER_NOTEBOOK_VERSION },
+      },
       progress: 0,
       stageMessage: 'Warm GPU worker booting',
       attempts: 0,
@@ -1090,6 +1113,7 @@ export class MarketingRenderService {
       remainingSeconds: remaining,
       pipeline: request.pipeline ?? state.pipeline ?? null,
       aiVoiceHotUntil: request.aiVoiceHot ? new Date(Date.now() + ASSISTANT_VOICE_HOT_MS).toISOString() : null,
+      aiVoice: laneStatus(request.aiVoice) ?? state.aiVoice ?? null,
     };
     // Speaking for ByajBazaar AI right now: voice jobs only (image / video work would stop its voice engine), and
     // it is never sent home for being idle — the assistant comes first; marketing gets another worker.
@@ -1101,6 +1125,21 @@ export class MarketingRenderService {
     };
 
     if (remaining < SESSION_MIN_LEFT_SECONDS) return stop('the Kaggle session time is nearly used up');
+    if (state.notebookVersion !== WORKER_NOTEBOOK_VERSION) {
+      // Started before the last deploy: its notebook lacks the newest fixes (e.g. the voice model warm-up). Between
+      // jobs it is replaced — right away for ByajBazaar AI when it was speaking for it.
+      const answer = await stop('it runs an older worker notebook (ByajBazaar was updated)');
+      this.logger.info(
+        { session: session.id, account: session.workerId, version: state.notebookVersion ?? null, aiVoiceHot },
+        'Warm GPU worker replaced: older notebook',
+      );
+      if (aiVoiceHot || state.forAssistant) {
+        await this.warmForAssistant().catch((err: Error) =>
+          this.logger.warn({ err: err.message }, 'Assistant voice: could not start the replacement worker'),
+        );
+      }
+      return answer;
+    }
     const account = session.workerId ? await this.accounts.find(session.workerId) : null;
     const workers = await this.pool.workers();
     const enabled = workers.some((w) => w.id === session.workerId);

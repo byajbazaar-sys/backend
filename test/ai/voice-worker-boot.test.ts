@@ -7,7 +7,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { MarketingRenderService } from '../../src/marketing/application/features/kaggle/service/marketing-render.service';
+import {
+  laneStatus,
+  MarketingRenderService,
+} from '../../src/marketing/application/features/kaggle/service/marketing-render.service';
 import {
   BOOT_CHECK_MS,
   BOOT_QUEUED_MAX_MS,
@@ -15,6 +18,7 @@ import {
   bootCheck,
   sessionStart,
   signMarketingWorkerToken,
+  WORKER_NOTEBOOK_VERSION,
   STARTING_MAX_MS,
 } from '../../src/marketing/application/features/kaggle/utils';
 import { ERenderJobKind, ERenderJobStatus, EKaggleAccountStatus } from '../../src/marketing/application/shared';
@@ -91,7 +95,14 @@ interface Job {
   startedAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
-  payload: { session: { forAssistant: { since: string; attempt: number }; reportedAt?: string } };
+  payload: {
+    session: {
+      forAssistant: { since: string; attempt: number } | null;
+      reportedAt?: string;
+      notebookVersion?: string | null;
+      aiVoice?: unknown;
+    };
+  };
 }
 
 function harness(kaggleStates: Record<string, 'queued' | 'running' | 'error' | 'complete'> = {}) {
@@ -135,6 +146,7 @@ function harness(kaggleStates: Record<string, 'queued' | 'running' | 'error' | '
         .filter((j) => j.workerId === workerId)
         .map((j) => j.slot),
     countWaiting: async () => 0,
+    claimNextForSession: async () => null,
   };
   const accountsRepo = {
     list: async () => accounts,
@@ -183,7 +195,7 @@ function harness(kaggleStates: Record<string, 'queued' | 'running' | 'error' | '
     scheduler as never,
     none,
     none,
-    none,
+    { kaggle: async () => ({ warmIdleMinutes: 30 }) } as never,
     activity as never,
     none,
     logger as never,
@@ -284,5 +296,76 @@ describe('the warm worker boot watch', () => {
     await h.service.watch(first.id);
     assert.equal(h.jobs.get(first.id)!.status, ERenderJobStatus.Failed);
     assert.equal(h.pushes.length, 1);
+  });
+});
+
+describe('workers on an older notebook', () => {
+  const poll = (h: ReturnType<typeof harness>, id: string, extra: Record<string, unknown> = {}) =>
+    h.service.nextForSession({
+      sessionId: id,
+      token: signMarketingWorkerToken(id),
+      remainingSeconds: 40_000,
+      ...extra,
+    } as never);
+
+  it('new sessions are stamped with the notebook version and keep working', async () => {
+    const h = harness();
+    await h.service.warmForAssistant();
+    const [session] = [...h.jobs.values()];
+    assert.equal(session.payload.session.notebookVersion, WORKER_NOTEBOOK_VERSION);
+    const answer = await poll(h, session.id, {
+      aiVoice: { engine: 'ready', connected: true, warmSeconds: 41.27, firstAudioSeconds: 3.2, spoken: 2, failed: 0 },
+    });
+    assert.equal((answer as { stop?: boolean }).stop, undefined);
+    assert.equal(h.jobs.get(session.id)!.status, ERenderJobStatus.Running);
+    assert.deepEqual(h.jobs.get(session.id)!.payload.session.aiVoice, {
+      engine: 'ready',
+      connected: true,
+      warmSeconds: 41.3,
+      firstAudioSeconds: 3.2,
+      spoken: 2,
+      failed: 0,
+      error: null,
+    });
+  });
+
+  it('a session from before the last deploy is stopped, and the assistant gets a new worker at once', async () => {
+    const h = harness();
+    await h.service.warmForAssistant();
+    const [old] = [...h.jobs.values()];
+    old.status = ERenderJobStatus.Running;
+    old.payload.session.notebookVersion = undefined; // started by the previous API version
+    const answer = await poll(h, old.id, { aiVoiceHot: true });
+    assert.equal((answer as { stop?: boolean }).stop, true);
+    assert.match(String((answer as { reason?: string }).reason), /older worker notebook/);
+    assert.equal(h.jobs.get(old.id)!.status, ERenderJobStatus.Done);
+    const replacement = [...h.jobs.values()].find((j) => j.id !== old.id)!;
+    assert.equal(replacement.status, ERenderJobStatus.Starting);
+    assert.equal(replacement.payload.session.notebookVersion, WORKER_NOTEBOOK_VERSION);
+    assert.ok(h.logs.includes('Warm GPU worker replaced: older notebook'));
+  });
+
+  it('an old marketing-only session is stopped without starting one for the assistant', async () => {
+    const h = harness();
+    await (h.service as unknown as { startSession(a: string, s: number): Promise<boolean> }).startSession('acct-a', 1);
+    const [old] = [...h.jobs.values()];
+    old.payload.session.notebookVersion = 'older';
+    await poll(h, old.id);
+    assert.equal(h.jobs.get(old.id)!.status, ERenderJobStatus.Done);
+    assert.equal(h.pushes.length, 1);
+  });
+
+  it('laneStatus keeps only known, bounded fields', () => {
+    assert.equal(laneStatus(null), null);
+    assert.equal(laneStatus('x'), null);
+    assert.deepEqual(laneStatus({ engine: 'cold', spoken: -3, failed: 1.9, error: 'e'.repeat(500), extra: 1 }), {
+      engine: 'cold',
+      connected: false,
+      warmSeconds: null,
+      firstAudioSeconds: null,
+      spoken: 0,
+      failed: 1,
+      error: 'e'.repeat(300),
+    });
   });
 });

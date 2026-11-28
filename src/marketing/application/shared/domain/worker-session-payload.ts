@@ -28,4 +28,24 @@ export interface WorkerSessionPayload {
    * A try that does not boot (Kaggle queued it, the notebook failed) is replaced on another account.
    */
   forAssistant?: { since: string; attempt: number } | null;
+  /** WORKER_NOTEBOOK_VERSION the session was started with (absent = older than versioning). */
+  notebookVersion?: string | null;
+  /** The assistant's voice lane on the worker, as reported at its last poll. */
+  aiVoice?: AiVoiceLaneStatus | null;
+}
+
+/** The voice lane on a warm worker (ChatterBox for ByajBazaar AI's Hindi replies), reported with every poll. */
+export interface AiVoiceLaneStatus {
+  /** off = no voice engine; cold = engine up, model not loaded yet; starting; ready; paused (image / video work). */
+  engine: string;
+  /** Connected to the voice gateway. */
+  connected: boolean;
+  /** How long loading the model (the warm-up line) took. */
+  warmSeconds: number | null;
+  /** First audio of the last reply. */
+  firstAudioSeconds: number | null;
+  spoken: number;
+  failed: number;
+  /** Last error (engine start / a reply). */
+  error: string | null;
 }

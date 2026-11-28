@@ -299,6 +299,9 @@ describe('the warm worker notebook', () => {
     assert.doesNotMatch(code, /"engineReady": ai_engine_ready\(\)/);
     assert.equal((code.match(/"engineReady": ai_voice_ready\(\)/g) ?? []).length, 2, 'hello and status');
     assert.match(code, /if not ai_voice_ready\(\):\n\s+ai_send\(\{"type": "error"/, 'no reply on a cold engine');
+    assert.match(code, /"aiVoice": ai_voice_diag\(\)/, 'the lane state goes with every poll');
+    // The ChatterBox node turns its own errors into a one-sample silent clip: that is a failure, not speech.
+    assert.equal((code.match(/< AI_MIN_AUDIO_BYTES/g) ?? []).length, 2, 'checked for the warm-up and for replies');
   });
 
   it('is valid Python with and without the lane (checked with python3 when available)', (t) => {

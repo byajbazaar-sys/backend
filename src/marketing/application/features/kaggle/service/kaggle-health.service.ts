@@ -169,6 +169,8 @@ export class KaggleHealthService {
       pipeline: info?.pipeline ?? null,
       kernelRef: session.kernelRef ?? null,
       startedAt: session.startedAt ?? null,
+      notebookVersion: info?.notebookVersion ?? null,
+      aiVoice: info?.aiVoice ?? null,
       ...(state === 'starting' ? await this.bootingWorker(session) : {}),
     };
   }

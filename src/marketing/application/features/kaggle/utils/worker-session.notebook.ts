@@ -217,6 +217,18 @@ def ai_voice_hot():
     return bool(state and state["hot_until"] > time.time())
 
 
+def ai_voice_diag():
+    """How the assistant's voice lane is doing, sent with every poll (admin → Kaggle health shows it)."""
+    state = WORKER.get("ai_voice")
+    if not state:
+        return None
+    voice = WORKER.get("comfy_voice")
+    up = bool(voice and voice.get("proc") is not None and voice["proc"].poll() is None)
+    engine = ("paused" if WORKER.get("heavy") else "starting" if state["starting"] else
+              "ready" if up and state.get("warm_pid") == voice["proc"].pid else "cold" if up else "off")
+    return {"engine": engine, "connected": state["ws"] is not None, **state["diag"]}
+
+
 if AI_VOICE:
     import uuid, shutil
     from urllib.parse import quote
@@ -226,7 +238,8 @@ if AI_VOICE:
     AI_PORT = 8190
     AI_BASE = f"http://127.0.0.1:{AI_PORT}"
     AI = {"hot_until": 0.0, "starting": False, "current": None, "prompt": None, "cancelled": set(), "ws": None,
-          "ffmpeg": None}
+          "ffmpeg": None, "diag": {"warmSeconds": None, "firstAudioSeconds": None, "spoken": 0, "failed": 0,
+                                   "error": None}}
     WORKER["ai_voice"] = AI
     AI_SEND = threading.Lock()
     AI_SPEAK = threading.Lock()
@@ -235,6 +248,13 @@ if AI_VOICE:
                    "min_p": 0.05, "top_p": 1.0}
     AI_LABELS = {"hi": "Hindi (hi)", "en": "English (en)"}
     AI_SEED = 4242  # one voice for every reply
+    AI_MIN_AUDIO_BYTES = 4096  # smaller = the node's silent stand-in for an error, not speech
+
+    def ai_engine_log():
+        try:
+            return open("/tmp/comfyui-voice.log", errors="replace").read()[-400:].replace("\n", " | ")
+        except OSError:
+            return "(no engine log)"
 
     class _AiQuiet:
         def send(self, *args, **kwargs):
@@ -307,12 +327,17 @@ if AI_VOICE:
                 if data.get("prompt_id") not in (None, pid):
                     continue
                 if kind == "executed" and data.get("node") == "save0":
+                    sizes = []
                     for f in (data.get("output") or {}).get("audio") or []:
+                        path = os.path.join(COMFY_DIR, f.get("type") or "output", f.get("subfolder", ""), f["filename"])
                         try:
-                            os.remove(os.path.join(COMFY_DIR, f.get("type") or "output", f.get("subfolder", ""),
-                                                   f["filename"]))
+                            sizes.append(os.path.getsize(path))
+                            os.remove(path)
                         except (OSError, KeyError):
                             pass
+                    if not sizes or max(sizes) < AI_MIN_AUDIO_BYTES:
+                        # The ChatterBox node catches its own errors (CUDA, model files) and returns a silent clip.
+                        raise RuntimeError("the voice model produced no speech: " + ai_engine_log())
                     break
                 if kind == "execution_error":
                     raise RuntimeError(f"{data.get('node_type')}: {data.get('exception_message')}")
@@ -321,6 +346,7 @@ if AI_VOICE:
         finally:
             comfy.close()
         AI["warm_pid"] = voice["proc"].pid
+        AI["diag"]["warmSeconds"] = round(time.time() - started, 1)
         print(f"AI voice: voice model loaded, warm-up spoken in {time.time() - started:.0f}s", flush=True)
 
     def ai_start_engine():
@@ -341,6 +367,7 @@ if AI_VOICE:
                 ai_warm()
         except BaseException as exc:
             AI["failed_at"] = time.time()  # tried again after a minute, not at every tick of the lane
+            AI["diag"]["error"] = f"engine: {type(exc).__name__}: {exc}"[:300]
             print("AI voice: the voice engine did not start:", exc, flush=True)
         finally:
             AI["starting"] = False
@@ -451,12 +478,15 @@ if AI_VOICE:
                         f = saved[0]
                         path = os.path.join(COMFY_DIR, f.get("type") or "output", f.get("subfolder", ""), f["filename"])
                         files.append(path)
+                        if os.path.getsize(path) < AI_MIN_AUDIO_BYTES:
+                            raise RuntimeError("the voice model produced no speech: " + ai_engine_log())
                         ready[index] = ai_mp3(path)
                         # In order: a part that finished early waits for the ones before it.
                         while sent in ready and rid not in AI["cancelled"]:
                             ai_send({"type": "audio", "id": rid, "segment": sent, "mime": "audio/mpeg",
                                      "last": sent == len(parts) - 1}, ready.pop(sent))
                             if sent == 0:
+                                AI["diag"]["firstAudioSeconds"] = round(time.time() - started, 1)
                                 print(f"AI voice: first audio after {time.time() - started:.1f}s", flush=True)
                             sent += 1
                         if rid in AI["cancelled"]:
@@ -466,8 +496,11 @@ if AI_VOICE:
                     elif kind == "execution_interrupted":
                         break
                 ai_send({"type": "done", "id": rid})
+                AI["diag"]["spoken"] += 1
             except Exception as exc:
                 traceback.print_exc()
+                AI["diag"]["failed"] += 1
+                AI["diag"]["error"] = f"speak: {type(exc).__name__}: {exc}"[:300]
                 try:
                     ai_send({"type": "error", "id": rid, "message": f"{type(exc).__name__}: {exc}"[:300]})
                 except Exception:
@@ -650,7 +683,8 @@ while True:
         answer = post("/worker/next", {"sessionId": SESSION["jobId"], "token": SESSION["token"],
                                        "remainingSeconds": int(max(0, remaining())),
                                        "pipeline": WORKER.get("pipeline"), "finishedJobId": finished,
-                                       "jobError": job_error, "aiVoiceHot": ai_voice_hot()})
+                                       "jobError": job_error, "aiVoiceHot": ai_voice_hot(),
+                                       "aiVoice": ai_voice_diag()})
         poll_failures = 0
     except PermissionError as exc:
         reason = str(exc)
@@ -729,6 +763,13 @@ const pyJson = (value: unknown): string => JSON.stringify(JSON.stringify(value))
  * (`POST /public/marketing/worker/next`) and runs each job's notebook cells in-process, keeping models and ComfyUI
  * loaded between jobs. It stops when the backend says so (idle timeout, session time used up).
  */
+/**
+ * Version of the warm worker notebook. Sessions are stamped with it when they start; one running an older notebook
+ * (ByajBazaar was deployed since) is stopped at its next idle poll and replaced, so a fix to the notebook reaches the
+ * workers without anyone stopping them by hand. Change it whenever the notebook changes in a way that matters.
+ */
+export const WORKER_NOTEBOOK_VERSION = '2026-11-28.voice-warm-up';
+
 export function buildWorkerSessionNotebook(job: WorkerSessionNotebookJob): Record<string, unknown> {
   return {
     nbformat: 4,

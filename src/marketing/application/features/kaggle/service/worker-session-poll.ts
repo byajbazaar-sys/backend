@@ -11,4 +11,6 @@ export interface WorkerSessionPoll {
   jobError?: string | null;
   /** The session is speaking for ByajBazaar AI right now: it takes voice jobs only (keeps its voice engine up). */
   aiVoiceHot?: boolean;
+  /** Its voice lane's state (unchecked input: read through laneStatus()). */
+  aiVoice?: Record<string, unknown> | null;
 }

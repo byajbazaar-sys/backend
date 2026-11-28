@@ -1,3 +1,5 @@
+import type { AiVoiceLaneStatus } from '../../../shared';
+
 /** The warm worker session(s) of one account, for the admin screen. */
 export interface KaggleWarmWorkerHealth {
   /** Live sessions on the account (each holds one slot). */
@@ -19,6 +21,10 @@ export interface KaggleWarmWorkerHealth {
   kaggleMessage?: string | null;
   /** Booting sessions: when the notebook first reached the API (null = not yet). */
   reportedAt?: string | null;
+  /** Notebook version it was started with (null = before versioning; replaced at its next idle poll). */
+  notebookVersion?: string | null;
+  /** ByajBazaar AI's voice lane on it: engine (off / cold / starting / ready / paused), timings, last error. */
+  aiVoice?: AiVoiceLaneStatus | null;
   /** Booting sessions: started for ByajBazaar AI's Hindi voice. */
   forAssistant?: boolean;
 }

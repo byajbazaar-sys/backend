@@ -95,6 +95,19 @@ API (speech plan: Devanagari → chatterbox) ─► gateway session ─► TtsHu
   line (`ai_warm`, which loads the ChatterBox model). Before Nov 2026 "ready" meant only that the voice engine's ComfyUI
   was running: the first reply then spent the gateway's whole first-audio wait (9 s) loading the model, was cancelled
   — so Hindi was never heard although `voice.status` said `ready`. The gateway now waits 15 s for the first audio.
+  Worse, the gateway's cancel interrupted ComfyUI right after the model loaded and before the node cached it
+  (`FL_ChatterboxMultilingualTTS` caches after a progress update, which raises on interrupt, and swallows the error),
+  so the model was thrown away every time. The warm-up is never cancelled. The node also returns a one-sample silent
+  clip instead of raising: output under 4 KB counts as a failure (warm-up and replies).
+- **Old workers are replaced:** sessions carry `WORKER_NOTEBOOK_VERSION` (`worker-session.notebook.ts`); one started
+  with an older notebook is stopped at its next idle poll after a deploy, and a new one is started at once when it was
+  speaking for the assistant. Bump the version whenever the worker notebook changes.
+- **Lane status:** every poll carries the voice lane's state, shown in admin → Kaggle health → the account's
+  `worker.aiVoice`: `engine` (off / cold / starting / ready / paused), `connected` (to the gateway), `warmSeconds`
+  (model load), `firstAudioSeconds` (last reply), `spoken` / `failed`, `error`.
+- **Both T4s:** one ChatterBox reply cannot be split over two GPUs (each sentence is generated token by token; moving
+  activations between the cards costs more than it saves). The engine runs on the GPU with room (normally GPU 1);
+  GPU 0 stays free for image / video work. A second engine would only help replies of several sentences.
 - **Boot watch:** every warm worker is checked with Kaggle 3 minutes after its push and every 3 minutes until it
   reports ready (`watchBoot`, rules in `kaggle-rules.ts` → `bootCheck`). Kaggle kept it queued 8 min (no GPU for the
   account), the notebook stopped (error / ended), or Kaggle runs it but it never reached the API in 10 min (no
