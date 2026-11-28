@@ -255,6 +255,13 @@ if AI_VOICE:
         voice = WORKER.get("comfy_voice")
         return bool(voice and voice.get("proc") is not None and voice["proc"].poll() is None)
 
+    def ai_voice_ready():
+        """The engine is up AND its ChatterBox model is loaded (a warm-up line was spoken on this engine process). Only
+        then is the gateway told the engine is ready: loading the model takes far longer than the gateway waits for a
+        reply's first audio, so a reply sent to a cold engine was always dropped (shown as text)."""
+        voice = WORKER.get("comfy_voice")
+        return ai_engine_ready() and AI.get("warm_pid") == voice["proc"].pid and not WORKER.get("heavy")
+
     def ai_send(payload, binary=None):
         ws = AI["ws"]
         if ws is None:
@@ -266,25 +273,74 @@ if AI_VOICE:
 
     def ai_status():
         try:
-            ai_send({"type": "status", "engineReady": ai_engine_ready() and not WORKER.get("heavy"),
+            ai_send({"type": "status", "engineReady": ai_voice_ready(),
                      "busy": AI["current"] is not None})
         except Exception:
             pass
 
+    def ai_warm():
+        """Speaks one short Hindi line on the engine, so the model is loaded (and the GPU warmed up) before the first
+        reply. Raises when the engine cannot speak."""
+        voice = WORKER["comfy_voice"]
+        started = time.time()
+        tag = uuid.uuid4().hex[:8]
+        graph = {
+            "tts0": ai_node(voice["info"], "FL_ChatterboxMultilingualTTS", text="नमस्ते, मैं तैयार हूँ।",
+                            language=AI_LABELS["hi"], seed=AI_SEED, use_cpu=False, keep_model_loaded=True,
+                            **AI_SETTINGS),
+            "save0": ai_node(voice["info"], "SaveAudio", audio=["tts0", 0], filename_prefix=f"aivoice/warm_{tag}"),
+        }
+        client_id = uuid.uuid4().hex
+        comfy = websocket.create_connection(f"ws://127.0.0.1:{AI_PORT}/ws?clientId={client_id}", timeout=30)
+        try:
+            r = requests.post(AI_BASE + "/prompt", json={"prompt": graph, "client_id": client_id}, timeout=30)
+            if not r.ok:
+                raise RuntimeError("the voice engine refused the warm-up: " + r.text[:300])
+            pid = r.json()["prompt_id"]
+            comfy.settimeout(600)
+            while True:
+                msg = comfy.recv()
+                if not isinstance(msg, str):
+                    continue
+                ev = json.loads(msg)
+                kind, data = ev.get("type"), ev.get("data") or {}
+                if data.get("prompt_id") not in (None, pid):
+                    continue
+                if kind == "executed" and data.get("node") == "save0":
+                    for f in (data.get("output") or {}).get("audio") or []:
+                        try:
+                            os.remove(os.path.join(COMFY_DIR, f.get("type") or "output", f.get("subfolder", ""),
+                                                   f["filename"]))
+                        except (OSError, KeyError):
+                            pass
+                    break
+                if kind == "execution_error":
+                    raise RuntimeError(f"{data.get('node_type')}: {data.get('exception_message')}")
+                if kind == "execution_interrupted":
+                    raise RuntimeError("the warm-up was interrupted")
+        finally:
+            comfy.close()
+        AI["warm_pid"] = voice["proc"].pid
+        print(f"AI voice: voice model loaded, warm-up spoken in {time.time() - started:.0f}s", flush=True)
+
     def ai_start_engine():
-        """The voice engine, brought up with the voice job's own set-up code (same models, node and GPU choice)."""
+        """The voice engine, brought up with the voice job's own set-up code (same models, node and GPU choice), then
+        warmed up (model loaded) before the gateway hears it is ready."""
         try:
             with WORKER["voice_lock"]:
-                if ai_engine_ready() or WORKER.get("heavy") or WORKER.get("stopping"):
+                if ai_voice_ready() or WORKER.get("heavy") or WORKER.get("stopping"):
                     return
-                print("AI voice: starting the voice engine", flush=True)
-                ns = {"WORKER": WORKER, "report": _AiQuiet(), "find_ffmpeg": ai_ffmpeg, "__name__": "__ai_voice__",
-                      "__builtins__": __builtins__}
-                exec("import os, sys, json, time, subprocess, shutil, glob, traceback, threading, uuid, re\nimport requests",
-                     ns)
-                exec(compile(AI_VOICE_ENGINE_SRC, "<ai voice engine>", "exec"), ns)
-                print("AI voice: voice engine ready", flush=True)
+                if not ai_engine_ready():
+                    print("AI voice: starting the voice engine", flush=True)
+                    ns = {"WORKER": WORKER, "report": _AiQuiet(), "find_ffmpeg": ai_ffmpeg, "__name__": "__ai_voice__",
+                          "__builtins__": __builtins__}
+                    exec("import os, sys, json, time, subprocess, shutil, glob, traceback, threading, uuid, re\nimport requests",
+                         ns)
+                    exec(compile(AI_VOICE_ENGINE_SRC, "<ai voice engine>", "exec"), ns)
+                    print("AI voice: voice engine up, loading the voice model", flush=True)
+                ai_warm()
         except BaseException as exc:
+            AI["failed_at"] = time.time()  # tried again after a minute, not at every tick of the lane
             print("AI voice: the voice engine did not start:", exc, flush=True)
         finally:
             AI["starting"] = False
@@ -348,7 +404,7 @@ if AI_VOICE:
         with AI_SPEAK:
             if rid in AI["cancelled"]:
                 return
-            if not ai_engine_ready() or WORKER.get("heavy"):
+            if not ai_voice_ready():
                 ai_send({"type": "error", "id": rid, "message": "the voice engine is not ready"})
                 return
             AI["current"] = rid
@@ -454,12 +510,13 @@ if AI_VOICE:
                 AI["ws"] = websocket.create_connection(url, timeout=20)
                 backoff = 2
                 ai_send({"type": "hello", "sessionId": SESSION["jobId"],
-                         "engineReady": ai_engine_ready() and not WORKER.get("heavy"), "busy": AI["current"] is not None})
+                         "engineReady": ai_voice_ready(), "busy": AI["current"] is not None})
                 print("AI voice: connected to the voice gateway", flush=True)
                 last = None
                 while not WORKER.get("stopping"):
-                    ready = ai_engine_ready() and not WORKER.get("heavy")
-                    if not ready and ai_voice_hot() and not WORKER.get("heavy") and not AI["starting"]:
+                    ready = ai_voice_ready()
+                    if (not ready and ai_voice_hot() and not WORKER.get("heavy") and not AI["starting"]
+                            and time.time() - AI.get("failed_at", 0) > 60):
                         AI["starting"] = True
                         threading.Thread(target=ai_start_engine, daemon=True).start()
                     if ready != last:

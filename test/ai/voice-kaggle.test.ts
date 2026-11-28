@@ -291,6 +291,16 @@ describe('the warm worker notebook', () => {
     assert.match(code, /FL_ChatterboxMultilingualTTS/);
   });
 
+  it('reports the voice engine ready only once its model is loaded (a warm-up line spoken)', () => {
+    const code = cells({ url: 'wss://voice.test/v1/tts-workers', token: 'v1.a.b' }).join('\n');
+    // A cold engine spent the gateway's whole first-audio wait loading the model: every Hindi reply was dropped.
+    assert.match(code, /def ai_warm\(\)/);
+    assert.match(code, /AI\["warm_pid"\] = voice\["proc"\]\.pid/);
+    assert.doesNotMatch(code, /"engineReady": ai_engine_ready\(\)/);
+    assert.equal((code.match(/"engineReady": ai_voice_ready\(\)/g) ?? []).length, 2, 'hello and status');
+    assert.match(code, /if not ai_voice_ready\(\):\n\s+ai_send\(\{"type": "error"/, 'no reply on a cold engine');
+  });
+
   it('is valid Python with and without the lane (checked with python3 when available)', (t) => {
     const probe = spawnSync('python3', ['--version']);
     if (probe.error) {
