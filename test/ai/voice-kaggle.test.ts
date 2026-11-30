@@ -304,6 +304,11 @@ describe('the warm worker notebook', () => {
     assert.match(code, /for index, part in enumerate\(parts\):[\s\S]*?"tts": ai_node\(/);
     assert.doesNotMatch(code, /graph\[f"tts\{i\}"\]/);
     assert.match(code, /AI_FIRST_PART, AI_PART_LIMIT, AI_MAX_PARTS = 80, 160, 100/, 'the whole reply, not 10 parts');
+    // ChatterBox Multilingual ran every sentence to 1000 speech tokens (40-60 s on a T4): capped by the text length,
+    // patched into the node before the engine starts.
+    assert.match(code, /def patch_chatterbox\(\)/);
+    assert.match(code, /max_new_tokens=min\(1000, 60 \+ 3 \* len\(text\)\)/);
+    assert.match(code, /patch_chatterbox\(\) {2}# before the engine imports the node/);
     // The ChatterBox node turns its own errors into a one-sample silent clip: that is a failure, not speech.
     assert.equal((code.match(/< AI_MIN_AUDIO_BYTES/g) ?? []).length, 2, 'checked for the warm-up and for replies');
   });

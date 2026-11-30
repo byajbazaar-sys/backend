@@ -95,6 +95,29 @@ def stop_voice_engine():
             proc.kill()
 
 
+def patch_chatterbox():
+    """ChatterBox Multilingual seldom stops by itself here: the ComfyUI node runs it without the alignment analyser
+    that ends a sentence, so every sentence ran to 1000 speech tokens (~40 s of audio, mostly noise trimmed off
+    afterwards) and took 40-60 s on a T4 — the assistant's Hindi replies timed out. Speech is 25 tokens a second,
+    about 2 per character: cap the tokens at about twice that so a sentence takes seconds."""
+    path = f"{NODE_DIR}/local_chatterbox/chatterbox/mtl_tts.py"
+    try:
+        with open(path, encoding="utf-8") as f:
+            src = f.read()
+    except OSError as exc:
+        print("ChatterBox patch: file not found (sentences may be slow):", exc, flush=True)
+        return
+    if "BB_TOKEN_CAP" in src:
+        return
+    old = "max_new_tokens=1000,"
+    if src.count(old) != 1:
+        print("ChatterBox patch: not applied, the node changed upstream (sentences may be slow)", flush=True)
+        return
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(src.replace(old, "max_new_tokens=min(1000, 60 + 3 * len(text)),  # BB_TOKEN_CAP"))
+    print("ChatterBox patch: speech tokens capped by the text length", flush=True)
+
+
 def start_voice_engine(gpu):
     stop_voice_engine()
     env = dict(os.environ)
@@ -147,6 +170,7 @@ try:
         report.send("voiceSetup", 7, "Preparing the voice model", force=True)
         for url, rel in VOICE_FILES:
             fetch_model(url, rel)
+        patch_chatterbox()  # before the engine imports the node
         gpu = pick_gpu()
         report.send("voiceSetup", 9, f"Starting the voice engine on GPU {gpu}", force=True)
         start_voice_engine(gpu)

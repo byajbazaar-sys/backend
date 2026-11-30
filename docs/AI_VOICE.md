@@ -105,6 +105,13 @@ API (speech plan: Devanagari → chatterbox) ─► gateway session ─► TtsHu
   (re-armed at every part), 15 min for the whole reply (`DEFAULT_HUB_OPTIONS`, `tts-hub-core.ts`); up to 100 parts on
   the worker; `AI_VOICE_MAX_SPOKEN_CHARS` default 2000 (was 400, so long replies were cut). Short replies ("hello")
   worked before because they are one part.
+- **ChatterBox token cap (Nov 30):** the ComfyUI node runs ChatterBox Multilingual without the alignment analyser that
+  ends a sentence, so the model seldom stopped by itself: every sentence ran to 1000 speech tokens (~40 s of audio,
+  mostly noise that the node trims) and took 40-60 s on a T4 — even "आपके पास कुल 10 ग्राहक हैं।". Seen live: warm-up
+  70 s, every reply cut at the 45 s first-audio limit, `spoken` counted with no `firstAudioSeconds`. The voice engine
+  set-up (`patch_chatterbox` in `voice-worker.notebook.ts`, shared with the Voice studio) patches the node to
+  `max_new_tokens = min(1000, 60 + 3 × characters)` (speech is 25 tokens a second, ~2 per character). If the node
+  changes upstream the patch is skipped with a log line (`ChatterBox patch: not applied`).
 - **Old workers are replaced:** sessions carry `WORKER_NOTEBOOK_VERSION` (`worker-session.notebook.ts`); one started
   with an older notebook is stopped at its next idle poll after a deploy, and a new one is started at once when it was
   speaking for the assistant. Bump the version whenever the worker notebook changes.

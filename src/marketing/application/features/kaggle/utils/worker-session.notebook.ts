@@ -771,7 +771,7 @@ const pyJson = (value: unknown): string => JSON.stringify(JSON.stringify(value))
  * (ByajBazaar was deployed since) is stopped at its next idle poll and replaced, so a fix to the notebook reaches the
  * workers without anyone stopping them by hand. Change it whenever the notebook changes in a way that matters.
  */
-export const WORKER_NOTEBOOK_VERSION = '2026-11-30.voice-part-by-part';
+export const WORKER_NOTEBOOK_VERSION = '2026-11-30.chatterbox-token-cap';
 
 export function buildWorkerSessionNotebook(job: WorkerSessionNotebookJob): Record<string, unknown> {
   return {
