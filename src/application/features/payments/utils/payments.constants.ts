@@ -13,6 +13,8 @@ import { apiPath } from '../../shops/domain/shop-permissions';
  */
 const PAYWALL_EXEMPT_PREFIXES = [
   'auth',
+  // Connecting an app (ChatGPT plugin): the chosen shop's plan is checked on every MCP call instead.
+  'oauth',
   'payments',
   'shops',
   'users',

@@ -28,6 +28,10 @@ import {
   WEBSOCKET_CONNECTIONS_REPOSITORY,
   WEBSOCKET_MESSAGE_SERVICE,
   ShopAccessService,
+  OAUTH_SERVICE,
+  OAuthServerOptions,
+  USERS_REPOSITORY,
+  WebAppOptions,
 } from '../../src/application';
 
 const HOST_TOKENS = [
@@ -46,6 +50,11 @@ const HOST_TOKENS = [
   ACTIVITY_LOGGER,
   AUTHENTICATION_ORCHESTRATOR,
   SUBSCRIPTION_ACCESS_CHECKER,
+  // MCP server (ChatGPT plugin): OAuth access tokens, names for the profile tool, web app links.
+  OAUTH_SERVICE,
+  OAuthServerOptions,
+  USERS_REPOSITORY,
+  WebAppOptions,
 ];
 
 @Global()
@@ -88,6 +97,7 @@ describe('AiModule wiring', () => {
         'inventory.summary',
         'inventory.update',
         'knowledge.search',
+        'labels.print',
         'loans.create',
         'loans.search',
         'payments.record',

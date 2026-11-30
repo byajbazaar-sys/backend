@@ -75,6 +75,7 @@ is another `IAiLanguageModel` adapter — tools and services don't change.
 | --- | --- | --- |
 | `inventory.create` / `inventory.update` | inventory · edit | Preview a new item / a change (update checks the item still matches the preview). |
 | `inventory.search` / `inventory.get` / `inventory.summary` | inventory · view | Stock lookups and totals. |
+| `labels.print` | inventory · view | Barcode labels for items (SKUs, name, today's / latest items, copies): a card whose button opens the label designer with them selected and starts printing. |
 | `customers.search` | customers · view | By name or phone (the model sees only the last 4 digits of a phone). |
 | `customers.create` | customers · edit | Preview a customer; warns when the phone or name already exists. |
 | `loans.search` / `dues.list` | loans · view | A customer's loans or recent ones; unpaid dues. |
@@ -165,6 +166,8 @@ what happened next turn. Business rule failures → FAILED with the rule's messa
 - **Voice.** Speak to the assistant (Hindi, English, Hinglish, Gujarati, Marathi) and hear English replies, through
   the Cloudflare voice gateway; spoken turns go through this same orchestrator and conversation. See
   [AI_VOICE.md](AI_VOICE.md) for the design, the models and the accepted limitations.
+- **ChatGPT (MCP).** The same tools are offered to ChatGPT as a plugin at `/api/v1/mcp`, with OAuth scopes that
+  narrow the person's role and previews confirmed through `confirm_action` — see [CHATGPT_MCP.md](CHATGPT_MCP.md).
 - **Apps.** Web: `/ai`, the ✨ button and Ctrl/⌘+K. Mobile: More → ByajBazaar AI. Both render the same typed cards
   (never HTML); card links are web paths, mapped to mobile screens by `mobileRouteFor` (unknown paths show no link).
 

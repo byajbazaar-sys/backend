@@ -80,6 +80,11 @@ import {
   FACE_EMBEDDING_SERVICE,
   FACE_VECTOR_INDEX,
   ASYNC_FUNCTION_INVOKER,
+  OAUTH_CLIENTS_REPOSITORY,
+  OAUTH_GRANTS_REPOSITORY,
+  OAUTH_CODES_REPOSITORY,
+  OAUTH_TOKENS_REPOSITORY,
+  OAUTH_CLIENT_METADATA_FETCHER,
 } from '../application';
 import { AppIntegrityService } from './app-integrity';
 import { LambdaFunctionInvoker } from './aws-lambda';
@@ -88,6 +93,7 @@ import { AESEncrypt, AESEncryptOptions } from './crypto';
 import { InsightFaceClient, QdrantClient } from './face-compare';
 import { GoogleOAuthService } from './google-oauth';
 import { MetaGraphClient } from './meta';
+import { CimdClientMetadataFetcher } from './oauth';
 import {
   UnitOfWork,
   CustomersRepository,
@@ -132,6 +138,10 @@ import {
   InboxConversationsRepository,
   InboxMessagesRepository,
   PushDevicesRepository,
+  OAuthClientsRepository,
+  OAuthGrantsRepository,
+  OAuthCodesRepository,
+  OAuthTokensRepository,
   generateDataSourceOptions,
   ENTITIES,
   SEEDS,
@@ -246,6 +256,12 @@ import { WebSocketMessageService } from './websocket';
       provide: API_ACCESS_TOKEN_REPOSITORY,
       useClass: ApiAccessTokenRepository,
     },
+    // OAuth 2.1 for the MCP server (ChatGPT plugin).
+    { provide: OAUTH_CLIENTS_REPOSITORY, useClass: OAuthClientsRepository },
+    { provide: OAUTH_GRANTS_REPOSITORY, useClass: OAuthGrantsRepository },
+    { provide: OAUTH_CODES_REPOSITORY, useClass: OAuthCodesRepository },
+    { provide: OAUTH_TOKENS_REPOSITORY, useClass: OAuthTokensRepository },
+    { provide: OAUTH_CLIENT_METADATA_FETCHER, useClass: CimdClientMetadataFetcher },
     {
       provide: SUBSCRIPTIONS_REPOSITORY,
       useClass: SubscriptionsRepository,
@@ -500,6 +516,11 @@ import { WebSocketMessageService } from './websocket';
     METAL_RATES_REPOSITORY,
     API_CONFIGURATION_REPOSITORY,
     API_ACCESS_TOKEN_REPOSITORY,
+    OAUTH_CLIENTS_REPOSITORY,
+    OAUTH_GRANTS_REPOSITORY,
+    OAUTH_CODES_REPOSITORY,
+    OAUTH_TOKENS_REPOSITORY,
+    OAUTH_CLIENT_METADATA_FETCHER,
     SUBSCRIPTIONS_REPOSITORY,
     PAYMENT_ORDERS_REPOSITORY,
     PAYMENTS_REPOSITORY,

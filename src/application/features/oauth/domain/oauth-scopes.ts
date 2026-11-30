@@ -1,0 +1,58 @@
+import { OAuthScope } from './oauth-scope';
+
+/**
+ * Everything a connected app (ChatGPT plugin) can be allowed to do, per shop module. Changes made through a write
+ * scope are still only previews until the person confirms them in the chat.
+ */
+export const OAUTH_SCOPES: readonly OAuthScope[] = [
+  {
+    id: 'inventory:read',
+    module: 'inventory',
+    level: 'view',
+    title: 'View stock and print labels',
+    description: 'Search items, see stock totals and prepare barcode labels for printing.',
+  },
+  {
+    id: 'inventory:write',
+    module: 'inventory',
+    level: 'edit',
+    title: 'Add and update stock',
+    description: 'Prepare new items and changes. Each one is saved only after you confirm it.',
+  },
+  {
+    id: 'customers:read',
+    module: 'customers',
+    level: 'view',
+    title: 'View customers',
+    description: 'Find customers by name or phone (phone numbers stay partly hidden).',
+  },
+  {
+    id: 'customers:write',
+    module: 'customers',
+    level: 'edit',
+    title: 'Add customers',
+    description: 'Prepare new customers. Each one is saved only after you confirm it.',
+  },
+  {
+    id: 'loans:read',
+    module: 'loans',
+    level: 'view',
+    title: 'View loans, dues and deposits',
+    description: 'See girvi loans, unpaid dues and deposit balances.',
+  },
+  {
+    id: 'loans:write',
+    module: 'loans',
+    level: 'edit',
+    title: 'Record loans, payments and deposits',
+    description:
+      'Prepare new loans, interest or principal payments and deposits. Each one is saved only after you confirm it.',
+  },
+  {
+    id: 'reports:read',
+    module: 'reports',
+    level: 'view',
+    title: 'View business reports',
+    description: 'Totals: open loans, money due, deposits held and stock value.',
+  },
+];

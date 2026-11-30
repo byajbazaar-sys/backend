@@ -21,6 +21,10 @@ import { LoanItemEntity } from './loan-item.entity';
 import { LoanEntity } from './loan.entity';
 import { MetalRateEntity } from './metal-rate.entity';
 import { NotificationEntity } from './notification.entity';
+import { OAuthAuthorizationCodeEntity } from './oauth-authorization-code.entity';
+import { OAuthClientEntity } from './oauth-client.entity';
+import { OAuthGrantEntity } from './oauth-grant.entity';
+import { OAuthTokenEntity } from './oauth-token.entity';
 import { OrderActivityEntity } from './order-activity.entity';
 import { OrderAttachmentEntity } from './order-attachment.entity';
 import { OrderEntity } from './order.entity';
@@ -97,4 +101,8 @@ export const ENTITIES = [
   InboxConversationEntity,
   InboxMessageEntity,
   PushDeviceEntity,
+  OAuthClientEntity,
+  OAuthGrantEntity,
+  OAuthAuthorizationCodeEntity,
+  OAuthTokenEntity,
 ];

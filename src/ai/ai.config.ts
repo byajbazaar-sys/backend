@@ -133,8 +133,11 @@ export class AiConfig {
     ticketTtlMs: 120_000,
     sessionMaxMs: (Number(env('AI_VOICE_SESSION_MINUTES') ?? 15) || 15) * 60_000,
     maxUtteranceMs: 30_000,
-    /** Longest reply read aloud (characters); longer replies are cut at a sentence. */
-    maxSpokenChars: Number(env('AI_VOICE_MAX_SPOKEN_CHARS') ?? 400) || 400,
+    /**
+     * Longest reply read aloud (characters); longer replies are cut at a sentence. 2000 = the whole reply (replies are
+     * far shorter): the person hears all of it, however long speaking takes.
+     */
+    maxSpokenChars: Number(env('AI_VOICE_MAX_SPOKEN_CHARS') ?? 2000) || 2000,
     maxConcurrentPerActor: 2,
     maxConcurrentPerShop: Number(env('AI_VOICE_MAX_CONCURRENT_PER_SHOP') ?? 5) || 5,
     /** Minutes of speech per person / per shop per day (UTC). */

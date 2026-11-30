@@ -3,6 +3,7 @@ export * from './ai-tool-registry';
 export * from './ai-tool-input';
 export * from './inventory/inventory-terms';
 export * from './inventory/inventory.tools';
+export * from './inventory/labels.tools';
 export * from './app/app.tools';
 export * from './app/knowledge.tool';
 export * from './lending/lending-shared';

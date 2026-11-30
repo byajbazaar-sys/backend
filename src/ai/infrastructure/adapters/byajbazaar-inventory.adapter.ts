@@ -68,6 +68,8 @@ export class ByajBazaarInventoryAdapter implements IAiInventoryGateway {
       minWeight: query.minWeight,
       maxWeight: query.maxWeight,
       categoryId: query.categoryId,
+      addedFrom: query.addedFrom,
+      addedTo: query.addedTo,
       pageSize: Math.min(Math.max(query.limit, 1), 50),
     });
     const paged = await this.items.getAll(shopId, listQuery);

@@ -10,6 +10,7 @@ New to the project? Read these in order.
 | 4 | [CLOUDFLARE_AI_ACCOUNTS.md](CLOUDFLARE_AI_ACCOUNTS.md) | The Cloudflare Workers AI accounts behind try-on and inventory background removal (FLUX.2 [klein] 9B): adding several in admin, rotation and cooldowns, and their logs in the logs database. |
 | 5 | [AI_ASSISTANT.md](AI_ASSISTANT.md) | ByajBazaar AI: the assistant module (own DB, Qdrant, queue, bucket), how a message becomes a preview and a confirmed change, its security rules, operating it and adding tools. |
 | 6 | [AI_VOICE.md](AI_VOICE.md) | ByajBazaar AI voice: the Cloudflare voice gateway, verified speech models, the protocol, security, limits, costs, setup and the accepted limitations (English-only speech, no true streaming). |
+| 7 | [CHATGPT_MCP.md](CHATGPT_MCP.md) | ByajBazaar as a ChatGPT plugin: the MCP server (the assistant's tools at `/api/v1/mcp`), the OAuth 2.1 server (consent, scopes, tokens), setting it up in ChatGPT, printing labels with ByajBazaar AI, operating and testing it. |
 
 Elsewhere in the repo:
 

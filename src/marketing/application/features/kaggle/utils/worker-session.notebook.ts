@@ -243,7 +243,9 @@ if AI_VOICE:
     WORKER["ai_voice"] = AI
     AI_SEND = threading.Lock()
     AI_SPEAK = threading.Lock()
-    AI_FIRST_PART, AI_PART_LIMIT, AI_MAX_PARTS = 80, 160, 10
+    # The first part short (its audio is ready sooner); no cap on the number of parts — the whole reply is spoken.
+    AI_FIRST_PART, AI_PART_LIMIT, AI_MAX_PARTS = 80, 160, 100
+    AI_PART_TIMEOUT = 300  # seconds one part may take (the engine is never cut short while it speaks)
     AI_SETTINGS = {"exaggeration": 0.5, "cfg_weight": 0.5, "temperature": 0.8, "repetition_penalty": 2.0,
                    "min_p": 0.05, "top_p": 1.0}
     AI_LABELS = {"hi": "Hindi (hi)", "en": "English (en)"}
@@ -445,56 +447,57 @@ if AI_VOICE:
                     raise ValueError("nothing to say")
                 label = AI_LABELS.get(event.get("language") or "hi", "Hindi (hi)")
                 tag = uuid.uuid4().hex[:8]
-                graph = {}
-                for i, part in enumerate(parts):
-                    graph[f"tts{i}"] = ai_node(info, "FL_ChatterboxMultilingualTTS", text=part, language=label,
-                                               seed=AI_SEED, use_cpu=False, keep_model_loaded=True, **AI_SETTINGS)
-                    graph[f"save{i}"] = ai_node(info, "SaveAudio", audio=[f"tts{i}", 0],
-                                                filename_prefix=f"aivoice/{tag}_{i:03d}")
                 client_id = uuid.uuid4().hex
                 comfy = websocket.create_connection(f"ws://127.0.0.1:{AI_PORT}/ws?clientId={client_id}", timeout=30)
-                # front: ahead of any marketing voiceover waiting in the same engine.
-                r = requests.post(AI_BASE + "/prompt", json={"prompt": graph, "client_id": client_id, "front": True},
-                                  timeout=30)
-                if not r.ok:
-                    raise RuntimeError("the voice engine refused the request: " + r.text[:300])
-                pid = r.json()["prompt_id"]
-                AI["prompt"] = pid
-                ready, sent = {}, 0
-                comfy.settimeout(90)
-                while sent < len(parts):
-                    msg = comfy.recv()
-                    if not isinstance(msg, str):
-                        continue
-                    ev = json.loads(msg)
-                    kind, data = ev.get("type"), ev.get("data") or {}
-                    if data.get("prompt_id") not in (None, pid):
-                        continue
-                    if kind == "executed" and str(data.get("node") or "").startswith("save"):
-                        index = int(str(data["node"])[4:])
-                        saved = (data.get("output") or {}).get("audio") or []
-                        if not saved:
-                            raise RuntimeError(f"part {index + 1} produced no audio")
-                        f = saved[0]
-                        path = os.path.join(COMFY_DIR, f.get("type") or "output", f.get("subfolder", ""), f["filename"])
-                        files.append(path)
-                        if os.path.getsize(path) < AI_MIN_AUDIO_BYTES:
-                            raise RuntimeError("the voice model produced no speech: " + ai_engine_log())
-                        ready[index] = ai_mp3(path)
-                        # In order: a part that finished early waits for the ones before it.
-                        while sent in ready and rid not in AI["cancelled"]:
-                            ai_send({"type": "audio", "id": rid, "segment": sent, "mime": "audio/mpeg",
-                                     "last": sent == len(parts) - 1}, ready.pop(sent))
-                            if sent == 0:
-                                AI["diag"]["firstAudioSeconds"] = round(time.time() - started, 1)
-                                print(f"AI voice: first audio after {time.time() - started:.1f}s", flush=True)
-                            sent += 1
-                        if rid in AI["cancelled"]:
-                            break
-                    elif kind == "execution_error":
-                        raise RuntimeError(f"{data.get('node_type')}: {data.get('exception_message')}")
-                    elif kind == "execution_interrupted":
+                # One prompt per part, in order, each sent the moment it is spoken: the first audio comes after the
+                # first (short) part, however long the reply. (All parts in one prompt let ComfyUI run them in any
+                # order, so a long reply's first audio could wait for most of it — and the gateway gave up.)
+                for index, part in enumerate(parts):
+                    if rid in AI["cancelled"]:
                         break
+                    graph = {
+                        "tts": ai_node(info, "FL_ChatterboxMultilingualTTS", text=part, language=label, seed=AI_SEED,
+                                       use_cpu=False, keep_model_loaded=True, **AI_SETTINGS),
+                        "save": ai_node(info, "SaveAudio", audio=["tts", 0], filename_prefix=f"aivoice/{tag}_{index:03d}"),
+                    }
+                    # front: ahead of any marketing voiceover waiting in the same engine.
+                    r = requests.post(AI_BASE + "/prompt", json={"prompt": graph, "client_id": client_id, "front": True},
+                                      timeout=30)
+                    if not r.ok:
+                        raise RuntimeError("the voice engine refused the request: " + r.text[:300])
+                    pid = r.json()["prompt_id"]
+                    AI["prompt"] = pid
+                    comfy.settimeout(AI_PART_TIMEOUT)
+                    path = None
+                    while path is None:
+                        msg = comfy.recv()
+                        if not isinstance(msg, str):
+                            continue
+                        ev = json.loads(msg)
+                        kind, data = ev.get("type"), ev.get("data") or {}
+                        if data.get("prompt_id") not in (None, pid):
+                            continue
+                        if kind == "executed" and data.get("node") == "save":
+                            saved = (data.get("output") or {}).get("audio") or []
+                            if not saved:
+                                raise RuntimeError(f"part {index + 1} produced no audio")
+                            f = saved[0]
+                            path = os.path.join(COMFY_DIR, f.get("type") or "output", f.get("subfolder", ""),
+                                                f["filename"])
+                            files.append(path)
+                        elif kind == "execution_error":
+                            raise RuntimeError(f"{data.get('node_type')}: {data.get('exception_message')}")
+                        elif kind == "execution_interrupted":
+                            break
+                    if path is None or rid in AI["cancelled"]:
+                        break
+                    if os.path.getsize(path) < AI_MIN_AUDIO_BYTES:
+                        raise RuntimeError("the voice model produced no speech: " + ai_engine_log())
+                    ai_send({"type": "audio", "id": rid, "segment": index, "mime": "audio/mpeg",
+                             "last": index == len(parts) - 1}, ai_mp3(path))
+                    if index == 0:
+                        AI["diag"]["firstAudioSeconds"] = round(time.time() - started, 1)
+                        print(f"AI voice: first audio after {time.time() - started:.1f}s", flush=True)
                 ai_send({"type": "done", "id": rid})
                 AI["diag"]["spoken"] += 1
             except Exception as exc:
@@ -768,7 +771,7 @@ const pyJson = (value: unknown): string => JSON.stringify(JSON.stringify(value))
  * (ByajBazaar was deployed since) is stopped at its next idle poll and replaced, so a fix to the notebook reaches the
  * workers without anyone stopping them by hand. Change it whenever the notebook changes in a way that matters.
  */
-export const WORKER_NOTEBOOK_VERSION = '2026-11-28.voice-warm-up';
+export const WORKER_NOTEBOOK_VERSION = '2026-11-30.voice-part-by-part';
 
 export function buildWorkerSessionNotebook(job: WorkerSessionNotebookJob): Record<string, unknown> {
   return {

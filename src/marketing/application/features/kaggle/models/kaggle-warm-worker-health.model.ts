@@ -1,6 +1,8 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Expose } from 'class-transformer';
 
+import type { AiVoiceLaneStatus } from '../../../shared';
+
 export class KaggleWarmWorkerHealthModel {
   @ApiProperty({ description: 'Live warm sessions on the account' }) @Expose() sessions: number;
   @ApiProperty({ enum: ['starting', 'idle', 'busy'] }) @Expose() state: 'starting' | 'idle' | 'busy';
@@ -15,4 +17,22 @@ export class KaggleWarmWorkerHealthModel {
     | null;
   @ApiPropertyOptional() @Expose() kernelRef: string | null;
   @ApiPropertyOptional() @Expose() startedAt: Date | null;
+  @ApiPropertyOptional({ description: 'Worker notebook version (null = older than versioning)' })
+  @Expose()
+  notebookVersion?: string | null;
+  @ApiPropertyOptional({
+    description:
+      'ByajBazaar AI voice lane: engine (off/cold/starting/ready/paused), connected, warmSeconds, ' +
+      'firstAudioSeconds, spoken, failed, error',
+  })
+  @Expose()
+  aiVoice?: AiVoiceLaneStatus | null;
+  @ApiPropertyOptional({ description: 'Booting: Kaggle state of the notebook (queued = waiting for a GPU)' })
+  @Expose()
+  kaggleState?: string;
+  @ApiPropertyOptional() @Expose() kaggleMessage?: string | null;
+  @ApiPropertyOptional({ description: 'Booting: when the notebook first reached the API' })
+  @Expose()
+  reportedAt?: string | null;
+  @ApiPropertyOptional({ description: 'Booting: started for ByajBazaar AI voice' }) @Expose() forAssistant?: boolean;
 }

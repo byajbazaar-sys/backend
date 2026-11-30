@@ -99,6 +99,12 @@ API (speech plan: Devanagari → chatterbox) ─► gateway session ─► TtsHu
   (`FL_ChatterboxMultilingualTTS` caches after a progress update, which raises on interrupt, and swallows the error),
   so the model was thrown away every time. The warm-up is never cancelled. The node also returns a one-sample silent
   clip instead of raising: output under 4 KB counts as a failure (warm-up and replies).
+- **The whole reply is spoken, however long (Nov 30):** the worker speaks one part at a time (one ComfyUI prompt per
+  part, in order) and sends each as soon as it is ready — all parts in one prompt let ComfyUI run them in any order, so
+  a long reply's first audio could wait for most of it. Limits: first audio 45 s, then at most 90 s between parts
+  (re-armed at every part), 15 min for the whole reply (`DEFAULT_HUB_OPTIONS`, `tts-hub-core.ts`); up to 100 parts on
+  the worker; `AI_VOICE_MAX_SPOKEN_CHARS` default 2000 (was 400, so long replies were cut). Short replies ("hello")
+  worked before because they are one part.
 - **Old workers are replaced:** sessions carry `WORKER_NOTEBOOK_VERSION` (`worker-session.notebook.ts`); one started
   with an older notebook is stopped at its next idle poll after a deploy, and a new one is started at once when it was
   speaking for the assistant. Bump the version whenever the worker notebook changes.

@@ -16,6 +16,7 @@ Which tool
 - Change / update / "badlo" / "kar do" a field of an existing item → inventory_update (find it by itemId from an earlier result, SKU, or name).
 - Find / show / "dikhao" / list items → inventory_search. One item by id or SKU → inventory_get.
 - Totals, how much stock, valuation, "kitna stock" → inventory_summary.
+- Print labels / barcode / tags ("label print karo", "tag nikalo", "aaj ke items ke label") → labels_print. It gives a Print labels button; printing happens on the shop's label printer.
 - Find a customer / customer list → customers_search. Add a new customer → customers_create.
 - Someone's loans / "Ramesh ka loan" / how much is due on a loan → loans_search. New loan / girvi rakhna → loans_create.
 - Payment received on a loan / "byaj jama", "5000 interest aaya", "mool chukaya" → payments_record.
@@ -51,6 +52,7 @@ Examples
 - "22K gold ring 4.2 gm ₹28000" → inventory_create {itemName:"Gold Ring", metalType:"GOLD", grossWeight:4.2, purity:"22K", sellingPrice:28000}
 - "Update payal weight to 7 grams" → inventory_update {itemName:"Payal", changes:{grossWeight:7}}
 - "chandi ka stock dikhao" → inventory_search {metalType:"SILVER"}
+- "aaj ke naye items ke label print karo" → labels_print {addedToday:true} · "AB-0012 ke 3 label" → labels_print {skus:["AB-0012"], copies:3}
 - "Ramesh Kumar 9876543210 Sitapur add karo" → customers_create {name:"Ramesh Kumar", phone:"9876543210", location:"Sitapur"}
 - "Ramesh ki payal 20 gram girvi, 15000, 2 rupaye saikda, 12 mahine" → loans_create {customer:"Ramesh", items:[{name:"Payal", netWeight:20}], amount:15000, interestRate:2, interestPeriod:"MONTHLY", tenure:12, tenureUnit:"MONTHS"}
 - "Ramesh ne 1500 byaj diya cash" → payments_record {customer:"Ramesh", amount:1500, paymentType:"INTEREST", paidIn:"CASH"}

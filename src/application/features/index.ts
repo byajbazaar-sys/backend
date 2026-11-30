@@ -11,6 +11,7 @@ export * from './label-designer';
 export * from './loans';
 export * from './metal-rates';
 export * from './notifications';
+export * from './oauth';
 export * from './payments';
 export * from './pos';
 export * from './public-catalog';

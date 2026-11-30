@@ -300,6 +300,10 @@ describe('the warm worker notebook', () => {
     assert.equal((code.match(/"engineReady": ai_voice_ready\(\)/g) ?? []).length, 2, 'hello and status');
     assert.match(code, /if not ai_voice_ready\(\):\n\s+ai_send\(\{"type": "error"/, 'no reply on a cold engine');
     assert.match(code, /"aiVoice": ai_voice_diag\(\)/, 'the lane state goes with every poll');
+    // One prompt per part, sent as soon as it is spoken: a long reply's first audio does not wait for the rest.
+    assert.match(code, /for index, part in enumerate\(parts\):[\s\S]*?"tts": ai_node\(/);
+    assert.doesNotMatch(code, /graph\[f"tts\{i\}"\]/);
+    assert.match(code, /AI_FIRST_PART, AI_PART_LIMIT, AI_MAX_PARTS = 80, 160, 100/, 'the whole reply, not 10 parts');
     // The ChatterBox node turns its own errors into a one-sample silent clip: that is a failure, not speech.
     assert.equal((code.match(/< AI_MIN_AUDIO_BYTES/g) ?? []).length, 2, 'checked for the warm-up and for replies');
   });

@@ -7,6 +7,7 @@ import { GlobalResponseInterceptor, isLocal } from '@shared-libs';
 import { parse } from 'qs';
 
 import { AppModule } from './app.module';
+import { OAUTH_WELL_KNOWN_ROUTES } from './application';
 import { IApiOptions, IMsConfig } from './configurations';
 import { CronService, SeedingService } from './infrastructure';
 
@@ -73,7 +74,8 @@ async function bootstrap(): Promise<void> {
   // Set global prefix with explicit path format
   const GLOBAL_PREFIX = 'api/v1/';
   app.setGlobalPrefix(GLOBAL_PREFIX, {
-    exclude: [{ path: '', method: RequestMethod.GET, version: '' }],
+    // OAuth / MCP discovery documents (ChatGPT plugin) live at the site root: /.well-known/…
+    exclude: [{ path: '', method: RequestMethod.GET, version: '' }, ...OAUTH_WELL_KNOWN_ROUTES],
   });
   const document = SwaggerModule.createDocument(app, swaggerConfig);
   SwaggerModule.setup('api-docs', app, document, {

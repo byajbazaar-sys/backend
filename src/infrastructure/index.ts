@@ -13,4 +13,5 @@ export * from './aws-lambda';
 export * from './app-integrity';
 export * from './websocket';
 export * from './push';
+export * from './oauth';
 export * from './infrastructure.module';

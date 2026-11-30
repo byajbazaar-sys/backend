@@ -144,19 +144,23 @@ const PERSONAL_PREFIXES = ['notifications', 'support'];
 
 /**
  * ByajBazaar AI: every member can talk to the assistant (even read-only ones); each assistant tool then checks the
- * module it touches against the member's access, at preview time and again when a change is confirmed.
+ * module it touches against the member's access, at preview time and again when a change is confirmed. `mcp` is the
+ * same assistant tools for MCP clients (ChatGPT plugin): its OAuth token fixes the shop, and each tool also checks
+ * the scopes the person allowed.
  */
-const ASSISTANT_PREFIXES = ['ai'];
+const ASSISTANT_PREFIXES = ['ai', 'mcp'];
 
 /** Known shop-neutral routes: reads are allowed for members; changes use the shared edit rule. */
 const SHARED_PREFIXES = ['events'];
 
 /**
  * Personal (the signed-in person, not the shop): login, the shop list / invites, the person's own plan, phone
- * verification, devices, and platform admin.
+ * verification, devices, platform admin, and the person's connected apps (OAuth consent for the ChatGPT plugin — the
+ * shop is chosen on the consent screen and checked there).
  */
 export const ACTOR_SCOPED_PREFIXES = [
   'auth',
+  'oauth',
   'shops',
   'invites',
   'payments',
@@ -168,6 +172,8 @@ export const ACTOR_SCOPED_PREFIXES = [
   'ai/admin',
   'public',
   'webhooks',
+  // OAuth / MCP discovery documents (public, served at the site root).
+  '.well-known',
 ];
 
 const matches = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);

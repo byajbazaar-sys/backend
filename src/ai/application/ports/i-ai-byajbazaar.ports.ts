@@ -44,6 +44,9 @@ export interface AiInventorySearch {
   minWeight?: number;
   maxWeight?: number;
   categoryId?: string;
+  /** Added on or after / on or before this day (YYYY-MM-DD, India time). */
+  addedFrom?: string;
+  addedTo?: string;
   limit: number;
 }
 

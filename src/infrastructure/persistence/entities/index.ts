@@ -47,3 +47,7 @@ export * from './push-device.entity';
 export * from './entities.registry';
 export * from './shop-membership.entity';
 export * from './shop-invite.entity';
+export * from './oauth-client.entity';
+export * from './oauth-grant.entity';
+export * from './oauth-authorization-code.entity';
+export * from './oauth-token.entity';

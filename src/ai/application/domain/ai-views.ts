@@ -61,6 +61,18 @@ export interface AiRecordRow {
 
 export type AiRecordEntity = 'customer' | 'loan' | 'due' | 'deposit' | 'payment';
 
+/** One item of a label print job: what the label shows, and how many copies to print. */
+export interface AiLabelPrintItem {
+  id: string;
+  sku: string | null;
+  itemName: string;
+  metalType: string;
+  purity: string | null;
+  grossWeight: number | null;
+  netWeight: number | null;
+  copies: number;
+}
+
 export type AiCard =
   | { type: 'inventory_item'; item: AiInventoryCardItem }
   | { type: 'records'; entity: AiRecordEntity; title: string; total: number; rows: AiRecordRow[]; morePath?: string }
@@ -78,7 +90,18 @@ export type AiCard =
       breakdown?: { label: string; count: number; value?: number }[];
     }
   | { type: 'navigation'; label: string; path: string; description?: string }
-  | { type: 'knowledge'; title: string; snippets: { title: string; text: string }[] };
+  | { type: 'knowledge'; title: string; snippets: { title: string; text: string }[] }
+  /**
+   * Barcode labels ready to print: the apps open the label designer with these items (and copies) selected and
+   * start printing. `template`: a built-in label stock of the designer, or null for the shop's usual one.
+   */
+  | {
+      type: 'label_print';
+      title: string;
+      labels: number;
+      template: 'batch' | 'roll' | null;
+      items: AiLabelPrintItem[];
+    };
 
 /** A write action as the apps see it: proposed (awaiting confirmation) or already decided. */
 export interface AiActionView {

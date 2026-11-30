@@ -40,6 +40,7 @@ import {
   IAiLoansGateway,
   inventoryTools,
   knowledgeSearchTool,
+  labelsPrintTool,
   loansTools,
   reportsOverviewTool,
 } from './application';
@@ -63,12 +64,14 @@ import {
   AiVoiceSessionsRepository,
   ByajBazaarAiActivityLogAdapter,
   ByajBazaarInventoryAdapter,
+  ByajBazaarMcpAccessAdapter,
   ByajBazaarWorkersAiLanguageModel,
   ByajBazaarWorkersAiEmbeddings,
   loadAiSettings,
   QdrantKnowledgeIndex,
   QStashAiQueue,
 } from './infrastructure';
+import { AI_MCP_ACCESS, AiMcpController, AiMcpServerFactory, AiMcpToolsService } from './mcp';
 import {
   AI_VOICE_ACCESS,
   AI_VOICE_SESSIONS_REPOSITORY,
@@ -86,10 +89,19 @@ import {
  *  - one orchestrator (application/services) over a registry of tools (application/tools); the model (Workers AI on
  *    ByajBazaar's Cloudflare account pool) sits behind IAiLanguageModel;
  *  - depends on ByajBazaar only through application/ports, implemented by infrastructure/adapters — the only files
- *    that import ByajBazaar code. Business changes always go through ByajBazaar's own services.
+ *    that import ByajBazaar code. Business changes always go through ByajBazaar's own services;
+ *  - the same tools are offered to MCP clients (the ChatGPT plugin) at /api/v1/mcp (mcp/), with OAuth access tokens
+ *    from ByajBazaar's authorization server (application/features/oauth).
  */
 @Module({
-  controllers: [AiController, AiQueueController, AiAdminController, AiVoiceController, AiVoiceGatewayController],
+  controllers: [
+    AiController,
+    AiQueueController,
+    AiAdminController,
+    AiVoiceController,
+    AiVoiceGatewayController,
+    AiMcpController,
+  ],
   providers: [
     {
       provide: AiConfig,
@@ -137,6 +149,7 @@ import {
       ) =>
         new AiToolRegistry([
           ...inventoryTools(inventory),
+          labelsPrintTool(inventory),
           ...customersTools(customers),
           ...loansTools(customers, loans),
           ...depositsTools(customers, deposits),
@@ -149,6 +162,10 @@ import {
     AiActionsService,
     AiConversationsService,
     AiJobsService,
+    // MCP server (ChatGPT plugin).
+    { provide: AI_MCP_ACCESS, useClass: ByajBazaarMcpAccessAdapter },
+    AiMcpToolsService,
+    AiMcpServerFactory,
   ],
   exports: [AiDatabase],
 })

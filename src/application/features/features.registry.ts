@@ -19,6 +19,13 @@ import { LabelDesignerSettingsController, LabelDesignerSettingsService } from '.
 import { LoansController } from './loans';
 import { MetalRatesController } from './metal-rates';
 import { NotificationsController, PushDevicesController } from './notifications';
+import {
+  OAuthClientsService,
+  OAuthConnectionsController,
+  OAuthConsentController,
+  OAuthController,
+  OAuthWellKnownController,
+} from './oauth';
 import { OrdersController } from './orders';
 import { PaymentsController, AdminPaymentsController, CouponAdminService } from './payments';
 import { PosSessionsController, PosSessionPublicController, PosSessionLeaveController } from './pos';
@@ -70,6 +77,11 @@ export const Controllers = [
   CloudflareAccountsAdminController,
   ShopsController,
   PublicInvitesController,
+  // OAuth 2.1 for the MCP server (ChatGPT plugin): discovery, authorize / token / register / revoke, consent.
+  OAuthWellKnownController,
+  OAuthController,
+  OAuthConsentController,
+  OAuthConnectionsController,
 ];
 
 export const Services = [
@@ -81,4 +93,5 @@ export const Services = [
   CloudflareAccountsAdminService,
   ShopAccessService,
   ShopsService,
+  OAuthClientsService,
 ];

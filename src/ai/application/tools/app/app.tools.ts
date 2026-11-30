@@ -42,7 +42,7 @@ export function appNavigateTool(): AiReadTool<z.infer<typeof navigateInput>> {
     action: 'app.navigate',
     intent: EAiIntent.Navigate,
     description:
-      'Offer a button that opens a screen of the app (e.g. "open loans", "dues kahan dekhu", "naya loan", "team add karna hai"). Use it for anything you cannot do yourself: customers, loans, payments, deposits, bills, orders, labels, team.',
+      'Offer a button that opens a screen of the app (e.g. "open loans", "dues kahan dekhu", "naya loan", "team add karna hai"). Use it for anything you cannot do yourself: customers, loans, payments, deposits, bills, orders, team. To print labels for items use labels_print.',
     input: navigateInput,
     output: z.object({ path: z.string(), label: z.string() }),
     permission: { module: null, level: 'view' },

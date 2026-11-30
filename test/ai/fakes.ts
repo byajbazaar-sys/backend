@@ -43,6 +43,7 @@ import {
   depositsTools,
   inventoryTools,
   knowledgeSearchTool,
+  labelsPrintTool,
   loansTools,
   reportsOverviewTool,
 } from '../../src/ai/application/tools';
@@ -457,6 +458,7 @@ export function assistant(options: { knowledge?: boolean } = {}) {
   } as unknown as AiKnowledgeService;
   const registry = new AiToolRegistry([
     ...inventoryTools(inventory),
+    labelsPrintTool(inventory),
     ...customersTools(customers),
     ...loansTools(customers, loans),
     ...depositsTools(customers, deposits),

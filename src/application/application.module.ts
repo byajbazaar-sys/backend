@@ -102,6 +102,9 @@ import {
   InboxBotService,
   InboxNotifierService,
   WhatsAppInboxChannel,
+  OAUTH_SERVICE,
+  OAuthServerOptions,
+  OAuthService,
 } from './features';
 
 @Global()
@@ -283,6 +286,9 @@ import {
     InboxBotService,
     InboxNotifierService,
     WhatsAppInboxChannel,
+    // OAuth 2.1 for the MCP server (ChatGPT plugin); settings MCP_* (see OAuthServerOptions).
+    { provide: OAuthServerOptions, useFactory: (): OAuthServerOptions => OAuthServerOptions.fromEnv() },
+    { provide: OAUTH_SERVICE, useClass: OAuthService },
   ],
   exports: [
     PassportModule,
@@ -308,6 +314,9 @@ import {
     DEPOSIT_SERVICE,
     // … and the person's current shop access for each voice turn.
     ShopAccessService,
+    // … and the OAuth access tokens of MCP clients (ChatGPT plugin) for the MCP endpoint.
+    OAUTH_SERVICE,
+    OAuthServerOptions,
   ],
 })
 export class ApplicationModule {}

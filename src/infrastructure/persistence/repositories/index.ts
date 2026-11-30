@@ -40,3 +40,7 @@ export * from './inbox-settings.repository';
 export * from './push-devices.repository';
 export * from './shop-memberships.repository';
 export * from './shop-invites.repository';
+export * from './oauth-clients.repository';
+export * from './oauth-grants.repository';
+export * from './oauth-codes.repository';
+export * from './oauth-tokens.repository';
