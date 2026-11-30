@@ -30,6 +30,14 @@ import { OrdersController } from './orders';
 import { PaymentsController, AdminPaymentsController, CouponAdminService } from './payments';
 import { PosSessionsController, PosSessionPublicController, PosSessionLeaveController } from './pos';
 import { PublicCatalogController } from './public-catalog';
+import {
+  PurchasesController,
+  PurchasesService,
+  VendorCatalogueController,
+  VendorCatalogueService,
+  VendorsController,
+  VendorsService,
+} from './purchasing';
 import { SalesBillsController } from './sales-bills';
 import { PublicInvitesController, ShopAccessService, ShopsController, ShopsService } from './shops';
 import { SupportController } from './support';
@@ -82,6 +90,10 @@ export const Controllers = [
   OAuthController,
   OAuthConsentController,
   OAuthConnectionsController,
+  // Vendors & purchases.
+  VendorsController,
+  VendorCatalogueController,
+  PurchasesController,
 ];
 
 export const Services = [
@@ -94,4 +106,7 @@ export const Services = [
   ShopAccessService,
   ShopsService,
   OAuthClientsService,
+  VendorsService,
+  VendorCatalogueService,
+  PurchasesService,
 ];

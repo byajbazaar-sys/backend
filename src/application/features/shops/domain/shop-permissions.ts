@@ -95,6 +95,9 @@ const MODULE_BY_PREFIX: [string, ShopModule][] = [
   ['inventory/catalog', 'catalog'],
   ['inventory', 'inventory'],
   ['label-designer', 'inventory'],
+  // Vendors & purchases: buying stock, so the inventory permission decides.
+  ['vendors', 'inventory'],
+  ['purchases', 'inventory'],
   ['customers', 'customers'],
   ['loans', 'loans'],
   ['transactions', 'loans'],

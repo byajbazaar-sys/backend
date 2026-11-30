@@ -32,6 +32,13 @@ export interface WorkerSessionPayload {
   notebookVersion?: string | null;
   /** The assistant's voice lane on the worker, as reported at its last poll. */
   aiVoice?: AiVoiceLaneStatus | null;
+  /**
+   * Self-repair ordered for the session (its last job failed because its setup broke): handed over at its next poll,
+   * before any new work. kind / reason from repairPlanFor; pipeline = the work that failed.
+   */
+  repair?: { kind: 'models' | 'engine' | 'packages'; reason: string; pipeline: string | null; at: string } | null;
+  /** In-place repairs so far; past MAX_SESSION_REPAIRS the session is replaced by a fresh one. */
+  repairs?: number;
 }
 
 /** The voice lane on a warm worker (ChatterBox for ByajBazaar AI's Hindi replies), reported with every poll. */
@@ -48,4 +55,18 @@ export interface AiVoiceLaneStatus {
   failed: number;
   /** Last error (engine start / a reply). */
   error: string | null;
+  /** Where the last reply's time went, to see what is worth making faster (absent before the first reply). */
+  lastReply?: AiVoiceReplyTiming | null;
+}
+
+/** One spoken reply on a worker, in seconds: ChatterBox generating, MP3 conversion, sending to the gateway. */
+export interface AiVoiceReplyTiming {
+  chars: number;
+  parts: number;
+  generateSeconds: number;
+  convertSeconds: number;
+  sendSeconds: number;
+  totalSeconds: number | null;
+  /** How ChatterBox ended the last sentence: "… tokens, stopped at the end of the text" or "… token cap". */
+  t3?: string | null;
 }

@@ -44,6 +44,8 @@ export class MarketingWorkerEventModel {
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(500) modelsCacheError?: string;
   /** Warm worker: the model dataset was mounted. */
   @ApiPropertyOptional() @IsOptional() @IsBoolean() modelsCached?: boolean;
+  /** Warm worker: files of the account's model cache that failed their check — the cache is rebuilt (self-repair). */
+  @ApiPropertyOptional() @IsOptional() @IsInt() @Min(0) @Max(10000) cacheBroken?: number;
   @ApiPropertyOptional() @IsOptional() @IsInt() @Min(0) @Max(4) imageIndex?: number;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(4000) imagePrompt?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(2000) motionPrompt?: string;

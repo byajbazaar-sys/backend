@@ -17,6 +17,8 @@ export interface MarketingWorkerEvent {
   modelsDataset?: string;
   modelsCacheError?: string;
   modelsCached?: boolean;
+  /** Warm worker: files of the account's model cache that failed their check (the cache is rebuilt). */
+  cacheBroken?: number;
   imageIndex?: number;
   imagePrompt?: string;
   motionPrompt?: string;

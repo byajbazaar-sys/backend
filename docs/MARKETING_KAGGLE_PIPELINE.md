@@ -697,8 +697,43 @@ Always-on is not possible: 4 accounts × 30 GPU hours/week = 120 hours, but one 
 | Worker dies during a job | The job is re-queued (up to 4 times) and the worker is closed. |
 | Job crashed with an error | The job fails with that error; the worker carries on. |
 | Job finished but its last event never arrived | After a 2-minute grace the job is re-queued. |
+| Job failed because the worker's own setup broke | **Self-repair** (below): the job is re-queued, the worker repairs itself or is replaced. |
+| A model file in the account's cache is broken | The cache is no longer used and is rebuilt from fresh downloads (below). |
 
 **Turned off when** `MARKETING_API_BASE_URL` is empty — then each job pushes its own notebook (the old way).
+
+### Self-repair
+
+A job can fail because of the worker rather than the job: a model file cut short by a dropped download or copy, a
+broken file in the account's model cache, a half-cloned ComfyUI, a package that did not install. Such failures repair
+themselves instead of failing the render:
+
+1. **Every download is checked.** All notebooks (image, video, fast video, voice, account setup) download to
+   `<file>.part` and only rename a file into place when it has the size the server announced. A model file already in
+   place (from the cache or an earlier job) is checked first — size, its safetensors / GGUF / PyTorch / JSON header,
+   and that it is as long as its header says (`model_file_problem`, `model-check.notebook.ts`; reads a few MB, never
+   the whole file). A broken one is deleted and downloaded again. A file downloaded whole in this session is trusted
+   from then on, so an unusual but valid file can never cause a download loop.
+2. **ComfyUI is always whole.** The notebooks used to clone ComfyUI only when `/tmp/ComfyUI` was missing — but that
+   folder also holds the models, so a clone that failed half-way broke every later job ("ComfyUI exited").
+   `comfy_checkout` now clones again whenever `main.py` is missing (into `ComfyUI.fresh`, then swapped in; the models
+   and the links into the cache are moved over).
+3. **The backend classifies failures** (`repairPlanFor`, `kaggle-self-repair.ts`): `models` (corrupt / half-written
+   weights, a download that failed), `engine` (ComfyUI did not start, a node is missing), `packages` (missing / broken
+   module), `session` (the GPU's CUDA state is broken). Job problems — a gated model, out of memory, a quality check, a
+   missing photo — are not repaired and fail as before.
+4. **Repair instead of failing.** A repairable failure puts the job back in the queue (`KAGGLE_SELF_REPAIR` in the
+   activity log) and the warm session gets a repair order at its next poll (`repair` in the answer). The worker
+   (`repair_session`) stops its engines, checks every model file and deletes broken ones (a link into the read-only
+   dataset is only unlinked), removes unfinished downloads, and:
+   - `models` with no broken file found: deletes that work's models anyway (and the analyst / cut-out models'
+     Hugging Face copies), so the next job downloads them fresh from Hugging Face — not from the cache;
+   - `engine` / `packages`: a fresh ComfyUI checkout (models kept) and every install runs again.
+
+   Then it takes work again — usually the same job.
+5. **Limits.** A session is repaired in place at most `MAX_SESSION_REPAIRS` (2) times; after that, or for a broken
+   GPU state, it is closed and a **fresh Kaggle session** takes the job. A job is retried after at most
+   `MAX_JOB_REPAIRS` (2) repairs (and within the usual restart limit); then it fails with its error.
 
 ## 8. The model cache dataset
 
@@ -717,14 +752,24 @@ workers **mount** it (instant, no download).
 2. **New accounts** build it during setup. The account is marked ready first (`accountReady` event), so it can render
    while the cache builds.
 3. **Existing ready accounts** without the current dataset get a "cache-only" setup job (retried at most every 6 h).
-4. The setup notebook downloads every file, then uploads them with the `kaggle` CLI using **that account's own key**
-   (it is put into the private setup notebook), waits until Kaggle finishes processing, and reports the dataset name.
+4. The setup notebook downloads every file — each one checked whole before it goes in (a broken download is fetched
+   again; a Hugging Face repo with a broken file is downloaded again with `force_download`) — writes the manifest with
+   every file's **size**, uploads them with the `kaggle` CLI using **that account's own key** (it is put into the
+   private setup notebook), waits until Kaggle finishes processing, and reports the dataset name. A cache build always
+   builds from fresh downloads and replaces what is there (`rebuild`; a new dataset version with
+   `--delete-old-versions`), so a dataset that "exists" but is broken is never adopted again.
 5. The name is saved in `kaggle_accounts.models_dataset` (migration `1700000000009`). The account card shows
    **"models cached"**.
 6. Warm workers are pushed with the dataset mounted. If Kaggle refuses that (dataset missing or still processing),
    the push is retried without it and the notebooks download as before.
 
 A failed cache build never disables an account; it is logged as `KAGGLE_MODEL_CACHE_FAILED`.
+
+**A broken cache repairs itself.** Every warm worker checks the mounted files against the manifest at boot (size and
+header) and after copying them to the local disk. Broken or missing files are left out — the jobs download them — and
+the worker reports `cacheBroken`. The backend then stops using the account's cache at once (`models_dataset` cleared:
+new sessions download instead of mounting it) and queues a cache build from fresh downloads
+(`KAGGLE_MODEL_CACHE_REBUILD`; at most one per account every 6 h, otherwise the regular cache check does it).
 
 ## 8a. Colab Enterprise accounts
 
@@ -905,6 +950,9 @@ Do the same with `buildWorkerNotebook` (video / setup) and `buildWorkerSessionNo
 | Two warm workers idle | Normal for up to 5 minutes; only one is kept warm. |
 | Jobs wait but nothing starts | `/admin/kaggle` health issues: accounts resting, out of GPU hours, or failed setup. Use **Restart Kaggle**. |
 | Every try scores low | Weak product photo (busy background, tiny product). The cut-out and plan depend on it. |
+| `KAGGLE_SELF_REPAIR` in the activity log | Normal: a worker's setup broke and repaired itself (§ 7 Self-repair). Repeating for the same account: read the `error` in the event. |
+| Render failed after "Repairing the GPU worker" twice | The repair did not help (e.g. Hugging Face down for long). The failure message says why; rerun later. |
+| `KAGGLE_MODEL_CACHE_REBUILD` | Broken files were found in the account's model cache: it is rebuilt from fresh downloads; renders download meanwhile. |
 
 ## 14. Glossary
 

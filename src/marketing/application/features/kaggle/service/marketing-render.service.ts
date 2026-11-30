@@ -14,6 +14,7 @@ import {
   RenderJob,
   WorkerSessionPayload,
   AiVoiceLaneStatus,
+  AiVoiceReplyTiming,
   BUSY_RENDER_STATUSES,
   EAssetStatus,
   ECampaignStatus,
@@ -74,6 +75,7 @@ import {
   kaggleBatchStatus,
   jobTarget,
   kernelSlugOf,
+  minutesSince,
   MIN_GPU_HOURS,
   STARTING_MAX_MS,
   SESSION_LOST_MS,
@@ -102,6 +104,10 @@ import {
   sessionStart,
   ASSISTANT_VOICE_HOT_MS,
   workersNeeded,
+  KaggleRepairKind,
+  MAX_JOB_REPAIRS,
+  MAX_SESSION_REPAIRS,
+  repairPlanFor,
 } from '../utils';
 import { MarketingWorkerEvent } from './marketing-worker-event';
 import { WorkerSessionAnswer } from './worker-session-answer';
@@ -113,6 +119,8 @@ const STALE_JOB_MS = 45 * 60 * 1000;
 const MAX_WAITING_MS = 12 * 60 * 60 * 1000;
 /** All slots busy → one delayed queue message (deduplicated per window), not DB polling. */
 const RECHECK_DELAY_SECONDS = 120;
+/** A setup that has not moved for this long gets a dispatch when the assistant asks for a worker. */
+const SETUP_NUDGE_MINUTES = 10;
 /** Retry a failed account setup after this long. */
 const SETUP_RETRY_MS = 6 * 60 * 60 * 1000;
 /** Automatic continuations per job (expired / crashed / hung Kaggle sessions). */
@@ -234,6 +242,25 @@ export function laneStatus(raw: unknown): AiVoiceLaneStatus | null {
     spoken: count(r.spoken),
     failed: count(r.failed),
     error: typeof r.error === 'string' ? r.error.slice(0, 300) : null,
+    lastReply: replyTiming(r.lastReply, num, count),
+  };
+}
+
+function replyTiming(
+  raw: unknown,
+  num: (v: unknown) => number | null,
+  count: (v: unknown) => number,
+): AiVoiceReplyTiming | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  return {
+    chars: count(r.chars),
+    parts: count(r.parts),
+    generateSeconds: num(r.generateSeconds) ?? 0,
+    convertSeconds: num(r.convertSeconds) ?? 0,
+    sendSeconds: num(r.sendSeconds) ?? 0,
+    totalSeconds: num(r.totalSeconds),
+    t3: typeof r.t3 === 'string' ? r.t3.slice(0, 120) : null,
   };
 }
 
@@ -792,6 +819,16 @@ export class MarketingRenderService {
     const workers = new Map((await this.pool.workers()).map((w) => [w.id, w]));
     const busy = await this.jobs.countBusyByWorker();
     const accounts = (await this.accounts.list()).filter((a) => workers.has(a.username));
+    // An account whose setup has not moved for a while: dispatch looks at it (setups only move on a dispatch).
+    if (
+      accounts.some(
+        (a) =>
+          (a.status === EKaggleAccountStatus.SettingUp || a.status === EKaggleAccountStatus.New) &&
+          minutesSince(a.setupAttemptAt) >= SETUP_NUDGE_MINUTES,
+      )
+    ) {
+      await this.scheduleRecheck();
+    }
     const { candidates, unavailable } = await this.renderCandidates(accounts, workers, busy);
     const candidate = pickDispatchCandidate(candidates);
     if (!candidate) {
@@ -1094,11 +1131,15 @@ export class MarketingRenderService {
     if (!session || session.kind !== ERenderJobKind.Worker) return null;
     if (!BUSY_RENDER_STATUSES.includes(session.status)) return { stop: true, reason: 'the session was closed' };
 
-    const state = session.payload.session ?? { state: 'starting' as const };
+    let state = session.payload.session ?? { state: 'starting' as const };
     let settle = state.settle ?? null;
     if (state.currentJobId) {
-      if (request.jobError) await this.settleSessionJob(session, state.currentJobId, request.jobError);
-      else settle = { jobId: state.currentJobId, at: new Date().toISOString() };
+      if (request.jobError) {
+        await this.settleSessionJob(session, state.currentJobId, request.jobError);
+        // Self-repair may have been ordered just now (the job's failure came in with this poll): keep the order.
+        const repair = (await this.jobs.findById(session.id))?.payload.session?.repair;
+        if (repair) state = { ...state, repair };
+      } else settle = { jobId: state.currentJobId, at: new Date().toISOString() };
     }
     if (settle && Date.now() - Date.parse(settle.at) > SETTLE_GRACE_MS) {
       await this.settleSessionJob(session, settle.jobId, null);
@@ -1149,6 +1190,32 @@ export class MarketingRenderService {
       return stop('the account is not available for renders');
     }
     if (!(await this.gpuQuota(account)).usable) return stop('the account is out of GPU hours');
+
+    if (state.repair) {
+      // Self-repair ordered (its last job failed because its setup broke): the order before any new work.
+      const repairs = (state.repairs ?? 0) + 1;
+      await this.jobs.update(session.id, {
+        status: ERenderJobStatus.Running,
+        stageMessage: `Repairing: ${state.repair.reason}`.slice(0, 250),
+        payload: {
+          ...session.payload,
+          session: {
+            ...base,
+            repair: null,
+            repairs,
+            state: 'idle',
+            idleSince: new Date().toISOString(),
+            pipeline: null,
+          },
+        },
+      });
+      this.logger.info(
+        { session: session.id, account: session.workerId, repair: state.repair.kind, repairs },
+        'Warm GPU worker told to repair itself',
+      );
+      const { kind, reason, pipeline } = state.repair;
+      return { repair: { kind, reason, pipeline }, pollSeconds: 1 };
+    }
 
     const job = await this.jobs.claimNextForSession(
       session,
@@ -1266,8 +1333,133 @@ export class MarketingRenderService {
   private async settleSessionJob(session: RenderJob, jobId: string, jobError?: string | null): Promise<void> {
     const job = await this.jobs.findById(jobId);
     if (!job || !BUSY_RENDER_STATUSES.includes(job.status) || job.payload.sessionJobId !== session.id) return;
-    if (jobError) await this.failJob(job, `The GPU worker crashed: ${jobError}`);
-    else await this.restartJob(job, 'The job ended without reporting a result', false, false, true);
+    if (jobError) {
+      if (await this.repairInsteadOfFailing(job, jobError)) return;
+      await this.failJob(job, `The GPU worker crashed: ${jobError}`);
+    } else await this.restartJob(job, 'The job ended without reporting a result', false, false, true);
+  }
+
+  /**
+   * Which GPU work a job is: image, video (detailed / fast), voice, or cpu (the CPU-animated logo clip — a warm
+   * session keeps whatever models it has loaded).
+   */
+  private pipelineOf(job: RenderJob): 'image' | 'video' | 'video-fast' | 'cpu' | 'voice' {
+    if (job.kind === ERenderJobKind.Images) return 'image';
+    if (job.kind === ERenderJobKind.Voice) return 'voice';
+    const gpuClips = job.payload.clips.filter((c) => c.key !== LOGO_CLIP_KEY);
+    if (!gpuClips.length) return 'cpu';
+    return job.payload.videoEngine === 'fast' ? 'video-fast' : 'video';
+  }
+
+  /**
+   * Self-repair (docs/MARKETING_KAGGLE_PIPELINE.md § 7): a job failed because its GPU worker's setup broke (a corrupt
+   * model file, a broken ComfyUI, a missing package), not because of the job. Instead of failing it, the job goes back
+   * in the queue and the warm session is told to repair itself at its next poll (check every model file and download
+   * broken ones again, fresh ComfyUI, installs again). A session that was repaired MAX_SESSION_REPAIRS times already,
+   * or whose GPU state is broken, is replaced by a fresh Kaggle session. A job is retried at most MAX_JOB_REPAIRS times
+   * (and within MAX_RESTARTS) — then it fails as before. True when the job was put back in the queue.
+   */
+  private async repairInsteadOfFailing(job: RenderJob, message: string | null | undefined): Promise<boolean> {
+    const plan = repairPlanFor(message);
+    const repairs = job.payload.repairs ?? 0;
+    if (!plan || repairs >= MAX_JOB_REPAIRS || job.attempts >= MAX_RESTARTS) return false;
+    const session = job.payload.sessionJobId ? await this.jobs.findById(job.payload.sessionJobId) : null;
+    const live = !!session && session.kind === ERenderJobKind.Worker && BUSY_RENDER_STATUSES.includes(session.status);
+    const sessionRepairs = (live && session?.payload.session?.repairs) || 0;
+    const fresh = !live || plan.kind === 'session' || sessionRepairs >= MAX_SESSION_REPAIRS;
+    const retried: RenderJob = { ...job, payload: { ...job.payload, repairs: repairs + 1 } };
+    this.logger.warn(
+      {
+        jobId: job.id,
+        kind: job.kind,
+        account: job.workerId,
+        session: session?.id ?? null,
+        repair: plan.kind,
+        fresh,
+        attempt: repairs + 1,
+        error: String(message).slice(0, 300),
+      },
+      'GPU worker setup broke — self-repair, the job goes back in the queue',
+    );
+    await this.healthEvent('KAGGLE_SELF_REPAIR', job.workerId ?? null, {
+      jobId: job.id,
+      jobKind: job.kind,
+      repair: plan.kind,
+      reason: plan.reason,
+      freshSession: fresh,
+      attempt: repairs + 1,
+      error: String(message).slice(0, 300),
+    });
+    if (fresh || !session || plan.kind === 'session') {
+      // restartJob also closes the session (its slot frees up); a fresh session takes the job.
+      await this.restartJob(retried, `GPU worker replaced with a fresh one: ${plan.reason}`, true);
+      return true;
+    }
+    await this.orderRepair(session, { kind: plan.kind, reason: plan.reason }, job);
+    await this.restartJob(retried, `Repairing the GPU worker: ${plan.reason}`, true, false, true);
+    return true;
+  }
+
+  /** Marks a warm session for repair: its next poll gets the order instead of work. */
+  private async orderRepair(
+    session: RenderJob,
+    plan: { kind: Exclude<KaggleRepairKind, 'session'>; reason: string },
+    job: RenderJob,
+  ): Promise<void> {
+    const fresh = (await this.jobs.findById(session.id)) ?? session;
+    const state = fresh.payload.session ?? { state: 'starting' as const };
+    await this.jobs.update(session.id, {
+      stageMessage: `Repair ordered: ${plan.reason}`.slice(0, 250),
+      payload: {
+        ...fresh.payload,
+        session: {
+          ...state,
+          repair: {
+            kind: plan.kind,
+            reason: plan.reason,
+            pipeline: this.pipelineOf(job),
+            at: new Date().toISOString(),
+          },
+        },
+      },
+    });
+  }
+
+  /**
+   * A session found broken files in the account's model cache (dataset / bucket): sessions stop mounting it right away
+   * (they download the models instead), and the account's cache is built again from fresh downloads — at once, or by
+   * the regular cache check when a build ran less than MODEL_CACHE_RETRY_MS ago.
+   */
+  private async rebuildModelCache(username: string, broken: number, sessionId: string): Promise<void> {
+    const account = await this.accounts.find(username);
+    if (!account) return;
+    const recent =
+      !!account.modelsAttemptAt && Date.now() - new Date(account.modelsAttemptAt).getTime() < MODEL_CACHE_RETRY_MS;
+    const open = await this.jobs.findOpenFor({ kind: ERenderJobKind.Setup, workerId: username });
+    const queue = !recent && !open && account.status === EKaggleAccountStatus.Ready && !!this.config.huggingFaceToken;
+    if (!account.modelsDataset && !queue) return;
+    await this.accounts.update(username, { modelsDataset: null, ...(queue ? { modelsAttemptAt: new Date() } : {}) });
+    if (queue) {
+      await this.jobs.create({
+        kind: ERenderJobKind.Setup,
+        workerId: username,
+        status: ERenderJobStatus.Waiting,
+        payload: { clips: [], cacheOnly: true, rebuildCache: true },
+        progress: 0,
+        attempts: 0,
+      });
+      await this.scheduler.schedule({ step: 'dispatch' });
+    }
+    this.logger.warn(
+      { account: username, session: sessionId, broken, dataset: account.modelsDataset ?? null, queued: queue },
+      'Kaggle model cache has broken files — not used any more, rebuilding it',
+    );
+    await this.healthEvent('KAGGLE_MODEL_CACHE_REBUILD', username, {
+      broken,
+      dataset: account.modelsDataset ?? null,
+      sessionId,
+      queued: queue,
+    });
   }
 
   private async handToSession(
@@ -1314,18 +1506,7 @@ export class MarketingRenderService {
       .map((cell) => cell.source);
     // A merge-only job needs no GPU model: the worker keeps whatever it has loaded.
     // The logo clip is animated on the CPU: a logo-only job must not make a warm session drop its loaded models.
-    const gpuClips = job.payload.clips.filter((c) => c.key !== LOGO_CLIP_KEY);
-    const pipeline =
-      job.kind === ERenderJobKind.Images
-        ? 'image'
-        : job.kind === ERenderJobKind.Voice
-          ? 'voice'
-          : gpuClips.length
-            ? job.payload.videoEngine === 'fast'
-              ? 'video-fast'
-              : 'video'
-            : 'cpu';
-    return { job: { id: job.id, kind: job.kind, pipeline, cells } };
+    return { job: { id: job.id, kind: job.kind, pipeline: this.pipelineOf(job), cells } };
   }
 
   /**
@@ -1355,6 +1536,22 @@ export class MarketingRenderService {
       } else if (account.concurrency !== worker.concurrency) {
         await this.accounts.update(worker.id, { concurrency: worker.concurrency });
         account = { ...account, concurrency: worker.concurrency };
+      }
+
+      // Setting up with no setup job left (it ended without a result, or was never created): the account would stay
+      // "setting up" for good — out of renders and of the assistant's voice. Its setup starts again.
+      if (
+        account.status === EKaggleAccountStatus.SettingUp &&
+        !(await this.jobs.findOpenFor({ kind: ERenderJobKind.Setup, workerId: worker.id })) &&
+        (await this.accounts.transition(worker.id, [EKaggleAccountStatus.SettingUp], {
+          status: EKaggleAccountStatus.New,
+        }))
+      ) {
+        this.logger.warn(
+          { account: worker.id, since: account.setupAttemptAt },
+          'Kaggle account was setting up without a setup job — starting its setup again',
+        );
+        account = { ...account, status: EKaggleAccountStatus.New };
       }
 
       const retryFailed =
@@ -1425,7 +1622,9 @@ export class MarketingRenderService {
         kind: ERenderJobKind.Setup,
         workerId: account.username,
         status: ERenderJobStatus.Waiting,
-        payload: { clips: [], cacheOnly: true },
+        // Always from fresh downloads, replacing what is there: a dataset that "exists" may be the broken or unfinished
+        // one this account stopped using (self-repair); a good one is simply built again.
+        payload: { clips: [], cacheOnly: true, rebuildCache: true },
         progress: 0,
         attempts: 0,
       });
@@ -1593,6 +1792,11 @@ export class MarketingRenderService {
           { jobId: job.id, kind: job.kind, account: workerId },
           'Kaggle session limit reached — re-queued',
         );
+        if (job.kind === ERenderJobKind.Setup) {
+          // Setup jobs do not count as waiting work, so nothing else would try it again: the account stayed
+          // "setting up" for hours.
+          await this.scheduleRecheck();
+        }
         return false;
       }
       if (job.kind === ERenderJobKind.Setup) {
@@ -1726,11 +1930,19 @@ export class MarketingRenderService {
       target.provider === 'colab'
         ? `${target.gcsPrefix}/${modelsDatasetSlug()}`
         : `${job.workerId}/${modelsDatasetSlug()}`;
-    if (account?.modelsDataset === dataset) return undefined;
+    if (account?.modelsDataset === dataset && !job.payload.rebuildCache) return undefined;
     await this.accounts.update(job.workerId, { modelsAttemptAt: new Date() });
+    const rebuild = job.payload.rebuildCache ? { rebuild: true } : {};
     return target.provider === 'colab'
-      ? { provider: 'colab', dataset, ...modelCacheContents() }
-      : { provider: 'kaggle', dataset, username: target.username, key: target.key, ...modelCacheContents() };
+      ? { provider: 'colab', dataset, ...modelCacheContents(), ...rebuild }
+      : {
+          provider: 'kaggle',
+          dataset,
+          username: target.username,
+          key: target.key,
+          ...modelCacheContents(),
+          ...rebuild,
+        };
   }
 
   private async voiceNotebookJob(job: RenderJob): Promise<VoiceNotebookJob> {
@@ -1838,6 +2050,9 @@ export class MarketingRenderService {
       await this.restartJob({ ...job, progress }, 'The Kaggle session reached its time limit', true, false, true);
       return true;
     }
+
+    // Self-repair: a failure caused by the GPU worker's own setup puts the job back in the queue instead.
+    if (event.status === 'failed' && (await this.repairInsteadOfFailing(job, event.message))) return true;
 
     if (job.kind === ERenderJobKind.Images) return this.handleImageWorkerEvent(job, event);
     if (job.kind === ERenderJobKind.Voice) return this.handleVoiceEvent(job, event);
@@ -2223,6 +2438,11 @@ export class MarketingRenderService {
       await this.endSession(session, event.message || 'Stopped', event.status === 'failed');
       await this.scheduler.schedule({ step: 'dispatch' });
       return true;
+    }
+    if (event.cacheBroken && event.cacheBroken > 0 && session.workerId) {
+      await this.rebuildModelCache(session.workerId, event.cacheBroken, session.id).catch((err: Error) =>
+        this.logger.warn({ err: err.message, account: session.workerId }, 'Could not queue the model cache rebuild'),
+      );
     }
     const ready = event.stage === 'sessionReady';
     const current = session.payload.session ?? { state: 'starting' as const };
@@ -2639,6 +2859,15 @@ export class MarketingRenderService {
 
   private async removeQuietly(key: string): Promise<void> {
     await this.storage.removeAsync(key).catch(() => false);
+  }
+
+  /** One dispatch in about RECHECK_DELAY_SECONDS (at most one per window). */
+  private async scheduleRecheck(): Promise<void> {
+    const window = Math.floor(Date.now() / (RECHECK_DELAY_SECONDS * 1000));
+    await this.scheduler.schedule(
+      { step: 'dispatch' },
+      { delaySeconds: RECHECK_DELAY_SECONDS, deduplicationId: `marketing-dispatch-${window}` },
+    );
   }
 
   /** Capacity summary for the UI. */

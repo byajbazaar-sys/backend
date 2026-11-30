@@ -1,4 +1,5 @@
 import { ImageNotebookJob } from './image-notebook-job';
+import { COMFY_CHECKOUT_PY, MODEL_CHECK_PY } from './model-check.notebook';
 import { PRODUCT_RESTORE_PY } from './product-restore.notebook';
 
 /**
@@ -961,6 +962,8 @@ except Exception as exc:
 `;
 
 const CELL_ENGINE = `
+${MODEL_CHECK_PY}
+${COMFY_CHECKOUT_PY}
 # One model load or GPU call at a time in this process. The cut-out thread (BiRefNet, GPU 0) and the analyst / judge
 # (Qwen3-VL 4-bit, GPU 1) overlapping broke both in warm sessions: a model built while the other loads gets meta
 # tensors (from_pretrained's empty-weights init is process-wide), and a cache flush or BiRefNet pass during a 4-bit
@@ -993,9 +996,15 @@ def hf_headers(url):
 
 
 def fetch(url, dst, label):
+    """Downloads to <file>.part and renames it into place once whole. A file already in place (the session's cache,
+    an earlier job) is checked first: a broken one is deleted and downloaded again (self-repair)."""
     part = dst + ".part"
     if os.path.exists(dst) and os.path.getsize(dst) > 1_000_000:
-        return
+        problem = model_file_problem(dst)
+        if not problem:
+            return
+        print(f"{label} is broken ({problem}): downloading it again", flush=True)
+        drop_model_file(dst)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     for attempt in range(1, 6):
         done = os.path.getsize(part) if os.path.exists(part) else 0
@@ -1008,10 +1017,18 @@ def fetch(url, dst, label):
                 if done and r.status_code != 206:
                     done = 0
                 r.raise_for_status()
+                total = done + int(r.headers.get("Content-Length") or 0) if r.headers.get("Content-Length") else None
                 with open(part, "ab" if done else "wb") as f:
                     for chunk in r.iter_content(16 * 1024 * 1024):
                         f.write(chunk)
+            problem = download_problem(part, total, dst)
+            if problem:  # cut short or garbled on the way: start this file over
+                os.remove(part)
+                print(f"{label} download {attempt} came out broken ({problem}); downloading it again", flush=True)
+                time.sleep(5 * attempt)
+                continue
             os.replace(part, dst)
+            trust_model_file(dst)
             print(f"Downloaded {label} ({os.path.getsize(dst) / 1e9:.1f} GB)", flush=True)
             return
         except requests.RequestException as exc:
@@ -1037,9 +1054,10 @@ def prefetch_engine():
     """Background: clone ComfyUI, then install its packages and download the klein weights at the same time. Each
     file downloads to <name>.part on the local disk and is renamed into place only when complete."""
     try:
-        if not os.path.isdir(COMFY_DIR):
-            subprocess.run(["git", "clone", "--depth", "1", "https://github.com/comfyanonymous/ComfyUI.git",
-                            COMFY_DIR], check=True, capture_output=True)
+        if comfy_checkout(COMFY_DIR):  # missing or half-cloned: a whole fresh copy (models kept)
+            WORKER.pop("comfy_requirements", None)
+            WORKER.pop("video_installed", None)
+            WORKER.pop("voice_installed", None)
         installer = None
         if not WORKER.get("comfy_requirements") and "comfy_requirements" not in WORKER.get("boot", {}):
             installer = threading.Thread(target=install_comfy_requirements, daemon=True)

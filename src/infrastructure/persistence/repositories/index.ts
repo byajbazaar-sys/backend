@@ -44,3 +44,6 @@ export * from './oauth-clients.repository';
 export * from './oauth-grants.repository';
 export * from './oauth-codes.repository';
 export * from './oauth-tokens.repository';
+export * from './vendors.repository';
+export * from './vendor-catalogue.repository';
+export * from './purchases.repository';

@@ -5,6 +5,8 @@ export interface WorkerSessionAnswer {
   pollSeconds?: number;
   /** The backend knows the session's WebSocket (it pushes `marketingWake` when work arrives); false: register again. */
   listening?: boolean;
+  /** Self-repair: the session's last job failed because its setup broke — repair it, then poll again. */
+  repair?: { kind: 'models' | 'engine' | 'packages'; reason: string; pipeline: string | null };
   job?: {
     id: string;
     kind: string;

@@ -1,6 +1,7 @@
 import { COLAB_RUNTIME_PY } from './colab-runtime.notebook';
 import { IMAGE_MODELS } from './image-worker.notebook';
 import { FAST_VIDEO_MODEL_FILES, VIDEO_MODEL_FILES, VIDEO_MODEL_NAMES, VOICE_MODEL_FILES } from './model-cache';
+import { COMFY_CHECKOUT_PY, MODEL_CHECK_PY } from './model-check.notebook';
 import { PRODUCT_RESTORE_PY } from './product-restore.notebook';
 import { WorkerNotebookJob } from './worker-notebook-job';
 
@@ -171,9 +172,14 @@ except Exception as e:
  * problem it reports the error and workers keep downloading.
  */
 const CELL_MODEL_CACHE = `
-def cache_download(url, dst):
-    if os.path.exists(dst) and os.path.getsize(dst) > 1_000_000:
+${MODEL_CHECK_PY}
+
+def cache_download(url, dst, name=None):
+    """One model file for the cache, checked whole before it goes in (a broken file in the cache would break every
+    session that mounts it)."""
+    if os.path.exists(dst) and os.path.getsize(dst) > 1_000_000 and not model_file_problem(dst, name=name):
         return
+    drop_model_file(dst)
     part = dst + ".part"
     token = JOB.get("hfToken") or ""
     for attempt in range(1, 6):
@@ -186,10 +192,19 @@ def cache_download(url, dst):
                 if done and r.status_code != 206:
                     done = 0
                 r.raise_for_status()
+                total = done + int(r.headers.get("Content-Length") or 0) if r.headers.get("Content-Length") else None
                 with open(part, "ab" if done else "wb") as f:
                     for chunk in r.iter_content(16 * 1024 * 1024):
                         f.write(chunk)
+            problem = download_problem(part, total, name or url.split("/")[-1])
+            if problem:
+                os.remove(part)
+                print(f"{url.split('/')[-1]} download {attempt} came out broken ({problem}); downloading it again",
+                      flush=True)
+                time.sleep(5 * attempt)
+                continue
             os.replace(part, dst)
+            trust_model_file(dst)
             return
         except requests.RequestException as e:
             print(f"download attempt {attempt} failed: {e}", flush=True)
@@ -220,20 +235,33 @@ def build_cache_dir(ref):
     for i, f in enumerate(CACHE["comfy"]):
         report.send("modelCache", 12 + 40 * i / items, f"Downloading models for the cache ({i + 1}/{items})")
         name = "comfy--" + f["path"].replace("/", "--")
-        cache_download(f["url"], os.path.join(DIR, name))
-        manifest["files"].append({"name": name, "kind": "comfy", "path": f["path"]})
+        cache_download(f["url"], os.path.join(DIR, name), name=f["path"])
+        # The size lets every session check the mounted file before using it.
+        manifest["files"].append({"name": name, "kind": "comfy", "path": f["path"],
+                                  "size": os.path.getsize(os.path.join(DIR, name))})
     from huggingface_hub import snapshot_download
     for j, repo in enumerate(CACHE["hf"]):
         n = len(CACHE["comfy"]) + j
         report.send("modelCache", 12 + 40 * n / items, f"Downloading models for the cache ({n + 1}/{items})")
-        local = snapshot_download(repo, local_dir=f"/tmp/bb-hf-stage/{repo.replace('/', '--')}")
+        stage_dir = f"/tmp/bb-hf-stage/{repo.replace('/', '--')}"
+        local = snapshot_download(repo, local_dir=stage_dir)
+        broken = [fn for root, _, files in os.walk(local) for fn in [os.path.join(root, x) for x in files]
+                  if "/." not in fn and model_file_problem(fn)]
+        if broken:  # a download cut short: fetch the repo again from scratch
+            print(f"{repo}: {len(broken)} broken file(s) ({broken[:3]}); downloading it again", flush=True)
+            shutil.rmtree(stage_dir, ignore_errors=True)
+            local = snapshot_download(repo, local_dir=stage_dir, force_download=True)
         for root, dirs, files in os.walk(local):
             dirs[:] = [d for d in dirs if not d.startswith(".")]
             for fn in files:
                 rel = os.path.relpath(os.path.join(root, fn), local)
+                problem = model_file_problem(os.path.join(root, fn))
+                if problem:
+                    raise RuntimeError(f"{repo}/{rel} is broken after downloading it twice ({problem})")
                 name = "hf--" + repo.replace("/", "--") + "--" + rel.replace("/", "--")
                 os.replace(os.path.join(root, fn), os.path.join(DIR, name))
-                manifest["files"].append({"name": name, "kind": "hf", "repo": repo, "path": rel})
+                manifest["files"].append({"name": name, "kind": "hf", "repo": repo, "path": rel,
+                                          "size": os.path.getsize(os.path.join(DIR, name))})
     json.dump(manifest, open(os.path.join(DIR, "byajbazaar-models.json"), "w"))
     return DIR
 
@@ -259,11 +287,16 @@ def publish_to_gcs(DIR, ref):
 
 
 CACHE = JOB.get("modelCache")
+# rebuild: a session found broken files in the account's cache — build it again from fresh downloads and replace it,
+# even though Kaggle / Cloud Storage says it is there.
+REBUILD = bool(CACHE and CACHE.get("rebuild"))
+if REBUILD:
+    print("Rebuilding the model cache from fresh downloads (a session found broken files in it)", flush=True)
 if CACHE and CACHE.get("provider") == "colab":
     try:
         ref = CACHE["dataset"]
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "huggingface_hub"], check=True)
-        if gcs_exists(f"{ref}/byajbazaar-models.json"):
+        if gcs_exists(f"{ref}/byajbazaar-models.json") and not REBUILD:
             print("The model cache is already in Cloud Storage:", ref, flush=True)
         else:
             publish_to_gcs(build_cache_dir(ref), ref)
@@ -289,7 +322,7 @@ elif CACHE:
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "kaggle", "huggingface_hub"], check=True)
 
         state = dataset_state(ref)
-        if state != "ready":
+        if state != "ready" or REBUILD:
             DIR = build_cache_dir(ref)
             json.dump({"title": "ByajBazaar models " + ref.split("-")[-1], "id": ref,
                        "licenses": [{"name": "other"}]}, open(os.path.join(DIR, "dataset-metadata.json"), "w"))
@@ -298,7 +331,8 @@ elif CACHE:
             if state == "missing":
                 kaggle_cli("datasets", "create", "-p", DIR, "-q")  # private unless --public
             else:
-                kaggle_cli("datasets", "version", "-p", DIR, "-m", "ByajBazaar models", "-q")
+                # A new version replaces the broken / unfinished one; the old one is deleted (dataset storage quota).
+                kaggle_cli("datasets", "version", "-p", DIR, "-m", "ByajBazaar models", "-q", "--delete-old-versions")
             started = time.time()
             while time.time() - started < 90 * 60:
                 state = dataset_state(ref)
@@ -317,6 +351,7 @@ elif CACHE:
 `;
 
 export const CELL_INSTALL = `
+${COMFY_CHECKOUT_PY}
 try:
     GPUS = gpu_names()
     GPU_COUNT = len(GPUS)
@@ -425,8 +460,9 @@ NODE_CLASS_MAPPINGS = {"BBSaveHandoff": BBSaveHandoff, "BBLoadHandoff": BBLoadHa
     NEED_GPU = any(c["key"] != "logo" for c in JOB.get("clips") or [])  # the logo clip is animated on the CPU
     INSTALLER = None
     if NEED_GPU and not WORKER.get("video_installed"):
-        if not os.path.isdir(COMFY_DIR):
-            subprocess.run(["git", "clone", "--depth", "1", "https://github.com/comfyanonymous/ComfyUI.git", COMFY_DIR], check=True)
+        if comfy_checkout(COMFY_DIR):  # missing or half-cloned: a whole fresh copy (models kept)
+            WORKER.pop("comfy_requirements", None)
+            WORKER.pop("voice_installed", None)
         for name, (url, reqs, required) in NODE_PACKS.items():
             folder = f"{COMFY_DIR}/custom_nodes/{name}"
             if os.path.isdir(folder):
@@ -461,15 +497,22 @@ except Exception as e:
 `;
 
 export const CELL_MODELS = `
+${MODEL_CHECK_PY}
 MODEL_FILES = __VIDEO_MODEL_FILES__
 
 
 def download(url, rel, base_pct, span_pct, retries=4):
+    """Downloads to <file>.part and renames it into place once whole. A file already in place (the session's cache,
+    an earlier job) is checked first: a broken one is deleted and downloaded again (self-repair)."""
     dst = os.path.join(COMFY_DIR, rel)
     part = dst + ".part"
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     if os.path.exists(dst) and os.path.getsize(dst) > 100_000_000:
-        return
+        problem = model_file_problem(dst)
+        if not problem:
+            return
+        print(f"{rel} is broken ({problem}): downloading it again", flush=True)
+        drop_model_file(dst)
     for attempt in range(1, retries + 1):
         done = os.path.getsize(part) if os.path.exists(part) else 0
         headers = {"Range": f"bytes={done}-"} if done else {}
@@ -486,7 +529,14 @@ def download(url, rel, base_pct, span_pct, retries=4):
                         if total:
                             report.send("downloading", base_pct + span_pct * done / total,
                                         f"Downloading models ({done/1e9:.1f}/{total/1e9:.1f} GB)")
+            problem = download_problem(part, total if r.headers.get("Content-Length") else None, dst)
+            if problem:  # cut short or garbled on the way: start this file over
+                os.remove(part)
+                print(f"{rel} download {attempt} came out broken ({problem}); downloading it again", flush=True)
+                time.sleep(5)
+                continue
             os.replace(part, dst)
+            trust_model_file(dst)
             return
         except requests.RequestException as e:
             print(f"attempt {attempt} failed: {e}")

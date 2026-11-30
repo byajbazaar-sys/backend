@@ -33,6 +33,10 @@ import { PaymentOrderEntity } from './payment-order.entity';
 import { PaymentEntity } from './payment.entity';
 import { PlanEntity } from './plan.entity';
 import { PosSessionEntity } from './pos-session.entity';
+import { PurchaseLineEntity } from './purchase-line.entity';
+import { PurchasePaymentEntity } from './purchase-payment.entity';
+import { PurchaseReceiptEntity } from './purchase-receipt.entity';
+import { PurchaseEntity } from './purchase.entity';
 import { PushDeviceEntity } from './push-device.entity';
 import { RefundEntity } from './refund.entity';
 import { SalesBillItemEntity } from './sales-bill-item.entity';
@@ -46,6 +50,9 @@ import { TransactionLogEntity } from './transaction-log.entity';
 import { TransactionEntity } from './transaction.entity';
 import { TryOnAssetEntity } from './try-on-asset.entity';
 import { UserEntity } from './user.entity';
+import { VendorCatalogueEntryEntity } from './vendor-catalogue-entry.entity';
+import { VendorCatalogueRateEntity } from './vendor-catalogue-rate.entity';
+import { VendorEntity } from './vendor.entity';
 import { WebSocketConnectionEntity } from './websocket-connection.entity';
 import { WhatsAppBusinessConnectionEntity } from './whatsapp-business-connection.entity';
 import { WhatsAppConversationWindowEntity } from './whatsapp-conversation-window.entity';
@@ -105,4 +112,12 @@ export const ENTITIES = [
   OAuthGrantEntity,
   OAuthAuthorizationCodeEntity,
   OAuthTokenEntity,
+  // Vendors & purchases.
+  VendorEntity,
+  VendorCatalogueEntryEntity,
+  VendorCatalogueRateEntity,
+  PurchaseEntity,
+  PurchaseLineEntity,
+  PurchaseReceiptEntity,
+  PurchasePaymentEntity,
 ];

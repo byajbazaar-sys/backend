@@ -1,6 +1,13 @@
 import { COLAB_RUNTIME_PY } from './colab-runtime.notebook';
 import { IMAGE_MODELS, IMAGE_PIP_PACKAGES } from './image-worker.notebook';
-import { IMAGE_COMFY_FILES, VOICE_MODEL_FILES } from './model-cache';
+import {
+  FAST_VIDEO_MODEL_FILES,
+  IMAGE_COMFY_FILES,
+  modelCacheContents,
+  VIDEO_MODEL_FILES,
+  VOICE_MODEL_FILES,
+} from './model-cache';
+import { COMFY_CHECKOUT_PY, MODEL_CHECK_PY } from './model-check.notebook';
 import { voiceEngineSource } from './voice-worker.notebook';
 import { WorkerSessionNotebookJob } from './worker-session-notebook-job';
 
@@ -67,14 +74,19 @@ const CELL_MODELS = `
 COMFY_DIR = "/tmp/ComfyUI"
 BOOT_CONFIG = json.loads(__BOOT_JSON__)
 LINKED = []  # (dataset file, symlink, group) — copied to the local disk in the background (next cell)
-GCS_FILES = []  # Colab: (gs:// uri, destination, group) — downloaded in the background (next cell)
+GCS_FILES = []  # Colab: (gs:// uri, destination, group, size, path) — downloaded in the background (next cell)
+# Cached files that failed their check (missing from the dataset, wrong size, broken header): they are not used — the
+# jobs download them fresh — and the backend has the account's cache rebuilt (self-repair).
+CACHE_BROKEN = []
+WORKER["cached_paths"] = set()  # model files that came from the cache (a broken one means the cache is broken)
 COLAB = SESSION.get("provider") == "colab"
 if COLAB:
     big_disk()
 try:
-    if not os.path.isdir(os.path.join(COMFY_DIR, "comfy")):
-        subprocess.run(["git", "clone", "--depth", "1", "https://github.com/comfyanonymous/ComfyUI.git", COMFY_DIR],
-                       check=True, capture_output=True)
+    try:
+        comfy_checkout(COMFY_DIR)  # whole, or cloned again (a half-cloned folder used to break every job)
+    except Exception as exc:
+        print("ComfyUI could not be downloaded at boot (the first job tries again):", exc, flush=True)
     manifests = glob.glob("/kaggle/input/**/byajbazaar-models.json", recursive=True)
     prefix = SESSION.get("modelsGcs") if COLAB else None
     if prefix:
@@ -90,8 +102,12 @@ try:
         manifest = json.load(open(manifests[0]))
         for f in manifest.get("files", []):
             src = os.path.join(base, f["name"])
-            if not prefix and not os.path.exists(src):
-                continue
+            if not prefix:
+                # Checked before use: the size the setup recorded and the file's header (a few MB read at most).
+                problem = model_file_problem(src, f.get("size"), name=f.get("path"))
+                if problem:
+                    CACHE_BROKEN.append(f"{f['name']}: {problem}")
+                    continue
             if f["kind"] == "comfy":
                 dst = os.path.join(COMFY_DIR, f["path"])
                 group = ("klein" if f["path"] in BOOT_CONFIG["kleinPaths"]
@@ -104,7 +120,8 @@ try:
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             if prefix:
                 if not os.path.exists(dst):
-                    GCS_FILES.append((f"{prefix}/{f['name']}", dst, group))
+                    GCS_FILES.append((f"{prefix}/{f['name']}", dst, group, f.get("size"), f.get("path")))
+                    WORKER["cached_paths"].add(dst)
                     linked += 1
                 continue
             if not os.path.lexists(dst):
@@ -112,8 +129,12 @@ try:
                 linked += 1
             if os.path.islink(dst):
                 LINKED.append((src, dst, group))
+                WORKER["cached_paths"].add(dst)
     MODELS_CACHED = linked > 0
     print(f"Model cache: {('Cloud Storage, ' + str(linked) + ' files to copy') if prefix else ('mounted, ' + str(linked) + ' files linked') if MODELS_CACHED else 'not available'}", flush=True)
+    if CACHE_BROKEN:
+        print(f"Model cache: {len(CACHE_BROKEN)} broken file(s) left out — the jobs download them:", CACHE_BROKEN[:5],
+              flush=True)
 except Exception as exc:
     traceback.print_exc()
     MODELS_CACHED = False
@@ -155,6 +176,10 @@ def stage(src, dst):
     try:
         with open(src, "rb") as fin, open(tmp, "wb") as fout:
             shutil.copyfileobj(fin, fout, 64 * 1024 * 1024)
+        if os.path.getsize(tmp) != size:  # a short copy (disk filled up, read error): keep reading from the mount
+            os.remove(tmp)
+            print(f"Boot: the copy of {os.path.basename(dst)} came out short; it is read from the mount", flush=True)
+            return False
         os.replace(tmp, dst)
         return True
     except BaseException:
@@ -164,13 +189,18 @@ def stage(src, dst):
 
 
 def boot_staging():
-    started, copied, kept = time.time(), 0, 0
+    started, copied, kept, broken = time.time(), 0, 0, []
     # In the order a job needs them: the analyst plans first, then klein paints; video files last.
     for group in ("analyst", "segmenter", "klein", "voice", "video"):
         try:
-            for uri, dst, _ in [item for item in GCS_FILES if item[2] == group]:  # Colab: from the bucket
+            for uri, dst, _, size, path in [item for item in GCS_FILES if item[2] == group]:  # Colab: from the bucket
                 try:
                     gcs_download(uri, dst)
+                    problem = model_file_problem(dst, size, name=path)
+                    if problem:  # broken in the bucket: the job downloads it fresh, the cache is rebuilt
+                        drop_model_file(dst)
+                        broken.append(f"{os.path.basename(dst)}: {problem}")
+                        continue
                     copied += 1
                 except Exception as exc:
                     kept += 1
@@ -190,6 +220,10 @@ def boot_staging():
     if LINKED or GCS_FILES:
         print(f"Boot: {copied} model files copied to the local disk in {time.time() - started:.0f}s"
               + (f", {kept} not copied" if kept else ""), flush=True)
+    if broken:
+        CACHE_BROKEN.extend(broken)
+        session_event("sessionCacheBroken", f"{len(broken)} broken file(s) in the model cache — the jobs download "
+                      "them; the cache is rebuilt", cacheBroken=len(broken))
 
 
 threading.Thread(target=boot_installs, daemon=True).start()
@@ -239,7 +273,7 @@ if AI_VOICE:
     AI_BASE = f"http://127.0.0.1:{AI_PORT}"
     AI = {"hot_until": 0.0, "starting": False, "current": None, "prompt": None, "cancelled": set(), "ws": None,
           "ffmpeg": None, "diag": {"warmSeconds": None, "firstAudioSeconds": None, "spoken": 0, "failed": 0,
-                                   "error": None}}
+                                   "error": None, "lastReply": None}}
     WORKER["ai_voice"] = AI
     AI_SEND = threading.Lock()
     AI_SPEAK = threading.Lock()
@@ -252,9 +286,9 @@ if AI_VOICE:
     AI_SEED = 4242  # one voice for every reply
     AI_MIN_AUDIO_BYTES = 4096  # smaller = the node's silent stand-in for an error, not speech
 
-    def ai_engine_log():
+    def ai_engine_log(chars=400):
         try:
-            return open("/tmp/comfyui-voice.log", errors="replace").read()[-400:].replace("\n", " | ")
+            return open("/tmp/comfyui-voice.log", errors="replace").read()[-chars:].replace("\n", " | ")
         except OSError:
             return "(no engine log)"
 
@@ -376,26 +410,27 @@ if AI_VOICE:
             ai_status()
 
     def ai_split(text):
-        """Sentence parts; the first one short so its audio is ready sooner."""
+        """Sentence parts; the first one short so its audio is ready sooner — also when it holds several short
+        sentences (they used to be merged up to AI_PART_LIMIT, so the first audio waited for ~160 characters).
+        Same rule as the gateway's splitReply (cloudflare/voice-gateway/src/tts-hub-core.ts)."""
         parts, current = [], ""
         for sentence in (s.strip() for s in re.split(r"(?<=[.!?।])\s+|\n+", str(text or "")) if s and s.strip()):
-            limit = AI_FIRST_PART if not parts and not current else AI_PART_LIMIT
-            while len(sentence) > limit:
+            while sentence:
+                limit = AI_PART_LIMIT if parts else AI_FIRST_PART
                 if current:
-                    parts.append(current)
-                    current = ""
+                    if len(current) + 1 + len(sentence) <= limit:
+                        current, sentence = current + " " + sentence, ""
+                    else:
+                        parts.append(current)
+                        current = ""
+                    continue
+                if len(sentence) <= limit:
+                    current, sentence = sentence, ""
+                    continue
                 cut = max(sentence.rfind(", ", 0, limit), sentence.rfind(" ", 0, limit))
                 cut = cut + 1 if cut > limit // 2 else limit
                 parts.append(sentence[:cut].strip())
                 sentence = sentence[cut:].strip()
-                limit = AI_PART_LIMIT
-            if not sentence:
-                continue
-            if current and len(current) + 1 + len(sentence) > limit:
-                parts.append(current)
-                current = sentence
-            else:
-                current = (current + " " + sentence).strip()
         if current:
             parts.append(current)
         return [p for p in parts if p][:AI_MAX_PARTS]
@@ -440,6 +475,9 @@ if AI_VOICE:
             ai_status()
             files, comfy = [], None
             started = time.time()
+            # Where the time of a reply goes (admin → Kaggle health): ChatterBox generating, MP3 conversion, sending.
+            timing = {"chars": len(str(event.get("text") or "")), "parts": 0, "generateSeconds": 0.0,
+                      "convertSeconds": 0.0, "sendSeconds": 0.0, "totalSeconds": None}
             try:
                 info = WORKER["comfy_voice"]["info"]
                 parts = ai_split(event.get("text"))
@@ -467,6 +505,7 @@ if AI_VOICE:
                         raise RuntimeError("the voice engine refused the request: " + r.text[:300])
                     pid = r.json()["prompt_id"]
                     AI["prompt"] = pid
+                    part_started = time.time()
                     comfy.settimeout(AI_PART_TIMEOUT)
                     path = None
                     while path is None:
@@ -491,15 +530,28 @@ if AI_VOICE:
                             break
                     if path is None or rid in AI["cancelled"]:
                         break
+                    timing["generateSeconds"] += time.time() - part_started
                     if os.path.getsize(path) < AI_MIN_AUDIO_BYTES:
                         raise RuntimeError("the voice model produced no speech: " + ai_engine_log())
+                    mark = time.time()
+                    audio = ai_mp3(path)
+                    timing["convertSeconds"] += time.time() - mark
+                    mark = time.time()
                     ai_send({"type": "audio", "id": rid, "segment": index, "mime": "audio/mpeg",
-                             "last": index == len(parts) - 1}, ai_mp3(path))
+                             "last": index == len(parts) - 1}, audio)
+                    timing["sendSeconds"] += time.time() - mark
+                    timing["parts"] += 1
                     if index == 0:
                         AI["diag"]["firstAudioSeconds"] = round(time.time() - started, 1)
                         print(f"AI voice: first audio after {time.time() - started:.1f}s", flush=True)
                 ai_send({"type": "done", "id": rid})
                 AI["diag"]["spoken"] += 1
+                timing["totalSeconds"] = time.time() - started
+                AI["diag"]["lastReply"] = {k: round(v, 2) if isinstance(v, float) else v for k, v in timing.items()}
+                # How ChatterBox ended the last sentence (the ByajBazaar alignment stop, or the token cap).
+                ends = re.findall(r"BB T3: [^\n|]*", ai_engine_log(4000))
+                AI["diag"]["lastReply"]["t3"] = ends[-1][7:][:120] if ends else None
+                print("AI voice: reply timing", AI["diag"]["lastReply"], flush=True)
             except Exception as exc:
                 traceback.print_exc()
                 AI["diag"]["failed"] += 1
@@ -592,6 +644,97 @@ if AI_VOICE:
     print("AI voice lane started", flush=True)
 `;
 
+/**
+ * Self-repair, ordered by the backend when a job failed because this session's setup broke (a corrupt or half-written
+ * model file, a broken ComfyUI checkout, a package that did not install). The job goes back in the queue; this
+ * session repairs itself, then takes work again. If that does not help, the backend replaces the session with a fresh
+ * one (and has the account's model cache rebuilt when files in it were broken).
+ */
+const CELL_REPAIR = String.raw`
+import shutil
+
+
+def repair_session(order):
+    """kind: models | engine | packages (backend: kaggle-self-repair.ts); pipeline: the work that failed."""
+    kind = order.get("kind") or "models"
+    pipeline = order.get("pipeline") or ""
+    reason = str(order.get("reason") or "")[:200]
+    started = time.time()
+    session_event("sessionRepairing", f"Repairing the GPU worker ({kind}): {reason}")
+    for event in WORKER.get("boot", {}).values():  # never race the boot threads (copies, installs)
+        event.wait(900)
+    broken, cache_broken, fresh = [], 0, []
+    with WORKER["voice_lock"]:
+        WORKER["heavy"] = True  # the AI voice lane keeps away while the engines are rebuilt
+        try:
+            release_all()  # every ComfyUI stopped, the analyst dropped, GPUs freed
+            WORKER["pipeline"] = None
+            cached = WORKER.get("cached_paths", set())
+            # 1. Every model file the session knows is checked; a broken one is removed, so the next job downloads it
+            #    again from Hugging Face. (A link into the read-only dataset is only unlinked.)
+            for rel in BOOT_CONFIG["comfyFiles"]:
+                path = os.path.join(COMFY_DIR, rel)
+                if not os.path.lexists(path):
+                    continue
+                problem = model_file_problem(path)
+                if problem:
+                    drop_model_file(path)
+                    broken.append(f"{rel}: {problem}")
+                    cache_broken += path in cached
+            for repo, root in list(WORKER.get("local_models", {}).items()):
+                bad = [os.path.join(d, n) for d, _, names in os.walk(root) for n in names
+                       if model_file_problem(os.path.join(d, n))]
+                if bad:  # the job loads this repo from Hugging Face instead
+                    WORKER["local_models"].pop(repo, None)
+                    shutil.rmtree(root, ignore_errors=True)
+                    broken.append(f"{repo}: {len(bad)} broken file(s)")
+                    cache_broken += len(bad)
+            # Leftovers of downloads / copies that never finished (only the leftover itself is removed).
+            for leftover in glob.glob(f"{COMFY_DIR}/models/**/*.part", recursive=True) + \
+                    glob.glob(f"{COMFY_DIR}/models/**/*.staging", recursive=True):
+                try:
+                    os.remove(leftover)
+                except OSError:
+                    pass
+            # 2. A model failed to load although every file checks out: that work's models are downloaded again
+            #    anyway, fresh from Hugging Face (not from the cache).
+            if kind == "models" and not broken:
+                for rel in BOOT_CONFIG["groups"].get(pipeline, []):
+                    path = os.path.join(COMFY_DIR, rel)
+                    if os.path.lexists(path):
+                        drop_model_file(path)
+                        fresh.append(rel)
+                for repo in BOOT_CONFIG["hfGroups"].get(pipeline, []):
+                    root = WORKER.get("local_models", {}).pop(repo, None)
+                    if root:
+                        shutil.rmtree(root, ignore_errors=True)
+                    hub = os.path.join(os.environ.get("HF_HOME", "/tmp/hf"), "hub", "models--" + repo.replace("/", "--"))
+                    shutil.rmtree(hub, ignore_errors=True)
+                    fresh.append(repo)
+                WORKER.pop("trusted_models", None)
+            # 3. A broken engine or install: a fresh ComfyUI checkout (models kept) and every install runs again.
+            recloned = False
+            if kind in ("engine", "packages"):
+                try:
+                    recloned = comfy_checkout(COMFY_DIR, fresh=True)
+                except Exception as exc:
+                    print("Repair: no fresh ComfyUI:", exc, flush=True)
+            if kind in ("engine", "packages") or recloned:
+                for key in ("image_packages", "comfy_requirements", "video_installed", "voice_installed"):
+                    WORKER.pop(key, None)
+            free_gpus()
+        finally:
+            WORKER["heavy"] = False
+    summary = (f"{len(broken)} broken model file(s) removed" if broken else "no broken model files")
+    if fresh:
+        summary += f", {len(fresh)} model(s) to download fresh"
+    if kind in ("engine", "packages"):
+        summary += ", fresh ComfyUI and installs"
+    print(f"Repair ({kind}) done in {time.time() - started:.0f}s: {summary}", broken[:5], flush=True)
+    session_event("sessionRepaired", f"GPU worker repaired ({kind}): {summary}",
+                  **({"cacheBroken": cache_broken} if cache_broken else {}))
+`;
+
 const CELL_LOOP = `
 def free_gpus():
     gc.collect()
@@ -678,8 +821,9 @@ def wait_for_work(seconds, register):
         time.sleep(max(0.0, deadline - time.time()))
 
 
-session_event("sessionReady", "Warm GPU worker ready" + (" · models from the cache" if MODELS_CACHED else ""),
-              modelsCached=MODELS_CACHED)
+session_event("sessionReady", "Warm GPU worker ready" + (" · models from the cache" if MODELS_CACHED else "")
+              + (f" · {len(CACHE_BROKEN)} broken cache file(s) left out" if CACHE_BROKEN else ""),
+              modelsCached=MODELS_CACHED, **({"cacheBroken": len(CACHE_BROKEN)} if CACHE_BROKEN else {}))
 jobs_run, poll_failures, finished, job_error, reason = 0, 0, None, None, "stopped"
 while True:
     try:
@@ -704,6 +848,13 @@ while True:
     if answer.get("stop"):
         reason = answer.get("reason") or "stopped by the backend"
         break
+    if answer.get("repair"):  # the last job failed because this session's setup broke: repair it, then go on
+        try:
+            repair_session(answer["repair"])
+        except Exception as exc:
+            traceback.print_exc()
+            session_event("sessionRepaired", f"GPU worker repair did not finish: {type(exc).__name__}: {exc}")
+        continue
     job = answer.get("job")
     if not job:
         wait_for_work(answer.get("pollSeconds") or 10, register=not answer.get("listening"))
@@ -750,12 +901,23 @@ release_all()
 session_event("completed", f"Warm worker stopped after {jobs_run} job(s): {reason}", status="completed")
 `;
 
-/** What the session's background setup installs, and which cached files belong to which model. */
+/**
+ * What the session's background setup installs, which cached files belong to which model, and — for self-repair —
+ * every ComfyUI model file and the files each kind of work loads (downloaded fresh when that work's models fail).
+ */
 const BOOT_CONFIG = {
   imagePip: IMAGE_PIP_PACKAGES,
   analyst: IMAGE_MODELS.analyst,
   kleinPaths: IMAGE_COMFY_FILES.map((f) => f.path),
   voicePaths: VOICE_MODEL_FILES.map((f) => f.path),
+  comfyFiles: modelCacheContents().comfy.map((f) => f.path),
+  groups: {
+    image: IMAGE_COMFY_FILES.map((f) => f.path),
+    video: VIDEO_MODEL_FILES.map((f) => f.path),
+    'video-fast': FAST_VIDEO_MODEL_FILES.map((f) => f.path),
+    voice: VOICE_MODEL_FILES.map((f) => f.path),
+  },
+  hfGroups: { image: [IMAGE_MODELS.analyst, IMAGE_MODELS.segmenter] },
 };
 
 /** Python string literal holding a JSON document (JSON escapes are valid Python string escapes). */
@@ -771,7 +933,7 @@ const pyJson = (value: unknown): string => JSON.stringify(JSON.stringify(value))
  * (ByajBazaar was deployed since) is stopped at its next idle poll and replaced, so a fix to the notebook reaches the
  * workers without anyone stopping them by hand. Change it whenever the notebook changes in a way that matters.
  */
-export const WORKER_NOTEBOOK_VERSION = '2026-11-30.chatterbox-token-cap';
+export const WORKER_NOTEBOOK_VERSION = '2026-11-30.self-repair';
 
 export function buildWorkerSessionNotebook(job: WorkerSessionNotebookJob): Record<string, unknown> {
   return {
@@ -790,9 +952,11 @@ export function buildWorkerSessionNotebook(job: WorkerSessionNotebookJob): Recor
       ),
       code(CELL_SESSION.replace('__JOB_JSON__', () => pyJson(job))),
       code(COLAB_RUNTIME_PY),
+      code(MODEL_CHECK_PY + COMFY_CHECKOUT_PY),
       code(CELL_MODELS.replace('__BOOT_JSON__', () => pyJson(BOOT_CONFIG))),
       code(CELL_BOOT),
       code(CELL_AI_VOICE.replace('__VOICE_ENGINE_JSON__', () => pyJson(voiceEngineSource()))),
+      code(CELL_REPAIR),
       code(CELL_LOOP),
     ],
   };

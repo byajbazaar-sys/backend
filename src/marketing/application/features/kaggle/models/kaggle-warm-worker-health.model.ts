@@ -23,7 +23,7 @@ export class KaggleWarmWorkerHealthModel {
   @ApiPropertyOptional({
     description:
       'ByajBazaar AI voice lane: engine (off/cold/starting/ready/paused), connected, warmSeconds, ' +
-      'firstAudioSeconds, spoken, failed, error',
+      'firstAudioSeconds, spoken, failed, error, lastReply (chars, parts, generate / convert / send / total seconds)',
   })
   @Expose()
   aiVoice?: AiVoiceLaneStatus | null;

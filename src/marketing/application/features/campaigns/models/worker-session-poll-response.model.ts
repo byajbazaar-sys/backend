@@ -8,6 +8,11 @@ export class WorkerSessionPollResponseModel {
   @ApiPropertyOptional({ description: 'The backend knows the idle session’s WebSocket (false: register it again)' })
   listening?: boolean;
   @ApiPropertyOptional({
+    description:
+      'Self-repair: kind (models | engine | packages), reason and the pipeline that failed; repair, then poll',
+  })
+  repair?: { kind: 'models' | 'engine' | 'packages'; reason: string; pipeline: string | null };
+  @ApiPropertyOptional({
     description: 'id, kind, pipeline (image | video | video-fast | cpu | voice) and the notebook code cells',
   })
   job?: { id: string; kind: string; pipeline: 'image' | 'video' | 'video-fast' | 'cpu' | 'voice'; cells: string[] };

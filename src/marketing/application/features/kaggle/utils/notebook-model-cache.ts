@@ -13,4 +13,6 @@ export interface NotebookModelCache {
   key?: string;
   comfy: ComfyModelFile[];
   hf: string[];
+  /** Build it again from fresh downloads and replace it, even though it exists (a session found broken files). */
+  rebuild?: boolean;
 }

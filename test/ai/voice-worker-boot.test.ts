@@ -113,7 +113,8 @@ function harness(kaggleStates: Record<string, 'queued' | 'running' | 'error' | '
   let nextId = 1;
   const accounts = ['acct-a', 'acct-b', 'acct-c'].map((username) => ({
     username,
-    status: EKaggleAccountStatus.Ready,
+    status: EKaggleAccountStatus.Ready as EKaggleAccountStatus,
+    setupAttemptAt: null as Date | null,
     gpuHoursLeft: 30,
     quotaCheckedAt: new Date(),
     cooldownUntil: null as Date | null,
@@ -122,6 +123,8 @@ function harness(kaggleStates: Record<string, 'queued' | 'running' | 'error' | '
     modelsDataset: null,
   }));
   const pushes: string[] = [];
+  /** Set to make every notebook push fail with this Kaggle message. */
+  const pushError = { message: '' };
   const scheduled: { message: Record<string, unknown>; options?: Record<string, unknown> }[] = [];
   const logs: string[] = [];
   const busy = () =>
@@ -147,6 +150,13 @@ function harness(kaggleStates: Record<string, 'queued' | 'running' | 'error' | '
         .map((j) => j.slot),
     countWaiting: async () => 0,
     claimNextForSession: async () => null,
+    findOpenFor: async (filter: { kind?: ERenderJobKind; workerId?: string }) =>
+      [...jobs.values()].find(
+        (j) =>
+          (!filter.kind || j.kind === filter.kind) &&
+          (!filter.workerId || j.workerId === filter.workerId) &&
+          [ERenderJobStatus.Waiting, ERenderJobStatus.Starting, ERenderJobStatus.Running].includes(j.status),
+      ) ?? null,
   };
   const accountsRepo = {
     list: async () => accounts,
@@ -154,13 +164,26 @@ function harness(kaggleStates: Record<string, 'queued' | 'running' | 'error' | '
     update: async (username: string, patch: Record<string, unknown>) => {
       Object.assign(accounts.find((a) => a.username === username)!, patch);
     },
+    upsert: async (patch: { username: string } & Record<string, unknown>) => {
+      const account = accounts.find((a) => a.username === patch.username)!;
+      Object.assign(account, patch);
+      return account;
+    },
+    transition: async (username: string, from: EKaggleAccountStatus[], patch: Record<string, unknown>) => {
+      const account = accounts.find((a) => a.username === username)!;
+      if (!from.includes(account.status)) return false;
+      Object.assign(account, patch);
+      return true;
+    },
   };
   const pool = {
     workers: async () => accounts.map((a) => ({ id: a.username, concurrency: 2, provider: 'kaggle' })),
     pushNotebook: async (workerId: string, kernel: { name: string }) => {
+      if (pushError.message) throw new Error(pushError.message);
       pushes.push(workerId);
       return { ref: `${workerId}/${kernel.name}`, url: '' };
     },
+    gpuQuota: async () => ({ hoursLeft: 30 }),
     sessionStatus: async (workerId: string) => ({ state: kaggleStates[workerId] ?? 'running' }),
   };
   const scheduler = {
@@ -195,7 +218,7 @@ function harness(kaggleStates: Record<string, 'queued' | 'running' | 'error' | '
     scheduler as never,
     none,
     none,
-    { kaggle: async () => ({ warmIdleMinutes: 30 }) } as never,
+    { kaggle: async () => ({ warmIdleMinutes: 30, autoRecover: true }) } as never,
     activity as never,
     none,
     logger as never,
@@ -206,7 +229,7 @@ function harness(kaggleStates: Record<string, 'queued' | 'running' | 'error' | '
     job.startedAt = new Date(Date.now() - minutes * MIN);
     job.updatedAt = new Date(Date.now() - minutes * MIN);
   };
-  return { service, jobs, accounts, pushes, scheduled, logs, age };
+  return { service, jobs, accounts, pushes, pushError, scheduled, logs, age };
 }
 
 describe('the warm worker boot watch', () => {
@@ -314,7 +337,24 @@ describe('workers on an older notebook', () => {
     const [session] = [...h.jobs.values()];
     assert.equal(session.payload.session.notebookVersion, WORKER_NOTEBOOK_VERSION);
     const answer = await poll(h, session.id, {
-      aiVoice: { engine: 'ready', connected: true, warmSeconds: 41.27, firstAudioSeconds: 3.2, spoken: 2, failed: 0 },
+      aiVoice: {
+        engine: 'ready',
+        connected: true,
+        warmSeconds: 41.27,
+        firstAudioSeconds: 3.2,
+        spoken: 2,
+        failed: 0,
+        lastReply: {
+          chars: 253,
+          parts: 3,
+          generateSeconds: 9.456,
+          convertSeconds: 0.31,
+          sendSeconds: 0.08,
+          totalSeconds: 9.9,
+          t3: '98 tokens, stopped at the end of the text',
+          x: 1,
+        },
+      },
     });
     assert.equal((answer as { stop?: boolean }).stop, undefined);
     assert.equal(h.jobs.get(session.id)!.status, ERenderJobStatus.Running);
@@ -326,6 +366,15 @@ describe('workers on an older notebook', () => {
       spoken: 2,
       failed: 0,
       error: null,
+      lastReply: {
+        chars: 253,
+        parts: 3,
+        generateSeconds: 9.5,
+        convertSeconds: 0.3,
+        sendSeconds: 0.1,
+        totalSeconds: 9.9,
+        t3: '98 tokens, stopped at the end of the text',
+      },
     });
   });
 
@@ -366,6 +415,66 @@ describe('workers on an older notebook', () => {
       spoken: 0,
       failed: 1,
       error: 'e'.repeat(300),
+      lastReply: null,
     });
+  });
+});
+
+describe('accounts stuck "setting up"', () => {
+  const dispatches = (h: ReturnType<typeof harness>) => h.scheduled.filter((s) => s.message.step === 'dispatch');
+
+  it('setting up with no setup job left: the setup starts again (it used to stay "setting up" for hours)', async () => {
+    const h = harness();
+    const stuck = h.accounts[0];
+    stuck.status = EKaggleAccountStatus.SettingUp;
+    stuck.setupAttemptAt = new Date(Date.now() - 335 * MIN);
+    await h.service.syncAccounts();
+    assert.equal(stuck.status, EKaggleAccountStatus.SettingUp);
+    assert.ok(stuck.setupAttemptAt.getTime() > Date.now() - MIN, 'a fresh attempt');
+    const setup = [...h.jobs.values()].filter((j) => j.kind === ERenderJobKind.Setup);
+    assert.deepEqual(
+      setup.map((j) => [j.workerId, j.status]),
+      [[stuck.username, ERenderJobStatus.Waiting]],
+    );
+    assert.ok(h.logs.includes('Kaggle account was setting up without a setup job — starting its setup again'));
+
+    // With its setup job waiting, nothing changes.
+    await h.service.syncAccounts();
+    assert.equal([...h.jobs.values()].filter((j) => j.kind === ERenderJobKind.Setup).length, 1);
+  });
+
+  it("a setup job sent back by Kaggle's session limit is tried again (setups are not counted as waiting work)", async () => {
+    const h = harness();
+    const account = h.accounts[0];
+    account.status = EKaggleAccountStatus.SettingUp;
+    const job = await (h.service as unknown as { jobs: { create(data: unknown): Promise<Job> } }).jobs.create({
+      kind: ERenderJobKind.Setup,
+      workerId: account.username,
+      status: ERenderJobStatus.Starting,
+      payload: { clips: [] },
+      progress: 0,
+      attempts: 0,
+    });
+    h.pushError.message = 'Maximum batch GPU session count of 2 reached';
+    const started = await (
+      h.service as unknown as { startJob(j: Job, w: string, s: number): Promise<boolean> }
+    ).startJob(job, account.username, 0);
+    assert.equal(started, false);
+    assert.equal(h.jobs.get(job.id)!.status, ERenderJobStatus.Waiting);
+    assert.equal(dispatches(h).length, 1, 'a dispatch is scheduled to try it again');
+  });
+
+  it('the assistant asking for a worker nudges a setup that has not moved', async () => {
+    const h = harness();
+    h.accounts[2].status = EKaggleAccountStatus.SettingUp;
+    h.accounts[2].setupAttemptAt = new Date(Date.now() - 30 * MIN);
+    assert.equal(await h.service.warmForAssistant(), 'starting', 'the other accounts still start a worker');
+    assert.equal(dispatches(h).length, 1);
+
+    const fresh = harness();
+    fresh.accounts[2].status = EKaggleAccountStatus.SettingUp;
+    fresh.accounts[2].setupAttemptAt = new Date();
+    await fresh.service.warmForAssistant();
+    assert.equal(dispatches(fresh).length, 0, 'a setup that just started is left alone');
   });
 });

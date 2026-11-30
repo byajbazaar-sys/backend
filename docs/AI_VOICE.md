@@ -112,15 +112,60 @@ API (speech plan: Devanagari → chatterbox) ─► gateway session ─► TtsHu
   set-up (`patch_chatterbox` in `voice-worker.notebook.ts`, shared with the Voice studio) patches the node to
   `max_new_tokens = min(1000, 60 + 3 × characters)` (speech is 25 tokens a second, ~2 per character). If the node
   changes upstream the patch is skipped with a log line (`ChatterBox patch: not applied`).
+- **Short first part (Nov 30):** the worker's split (`ai_split`) merged the first sentences up to 160 characters once
+  the first one was in, so a reply's first audio waited for ~160 characters of speech instead of one short sentence.
+  The first part now stays within 80 characters whatever it holds (same rule as the gateway's `splitReply`, checked
+  against each other on Hindi replies).
+- **Sentences stop when their text is spoken (Dec 1):** measured in production with the token cap, all 5 benchmark
+  replies were spoken, but Whisper showed every part ending in made-up words after the real answer (q4: answer done at
+  7.6 s, then 13 s of gibberish) — the model never stopped by itself, so every part ran to its cap. The worker now
+  writes `bb_inference.py` into the node (`chatterbox-alignment.notebook.ts`): the official ChatterBox multilingual
+  alignment analyser (heads 12/15, 13/11, 9/2) with its long-tail / repetition checks, made safe for a long-running
+  worker (only those 3 layers compute attention, only in the one-token steps; hooks removed after every sentence; the
+  node's own code on any failure). It also stops asking all 30 layers for attention on every token (the slow path).
+  Measured locally (GTX 1650, the node's own code, Whisper as judge): 27-115-character parts stop at the end of their
+  text with every word spoken, 32-54 % fewer tokens, ~25 % faster per token. Very short sentences are not stopped by
+  the analyser, so the cap is now `30 + 2.5 × characters` (speech measured at ~1.8 tokens per Hindi character).
+  `worker.aiVoice.lastReply.t3` in admin health shows how the last sentence ended ("stopped at the end of the text" /
+  "token cap", "(no attention weights)" if Kaggle's transformers gives none — then the cap alone works).
+- **Production numbers before these fixes (Dec 1, token-cap worker, benchmark):** reply text p50 10.6 s; first audio
+  p50 23.9 s / p95 33.4 s; whole reply p50 29.4 s / p95 70.4 s; ChatterBox ran at about real time on the T4 (5.9 s of
+  audio in ~7.6 s), so first audio = generating the first part — which was the whole reply when its sentences were
+  short (the split bug above) and was mostly gibberish.
+- **A session stopped seeing the hub (Dec 1):** a benchmark session showed "warming" for 20 min while the worker was
+  ready (a new session saw "ready" at once). The session kept one Durable Object stub for its whole life (a stub that
+  hit some errors stays broken — Cloudflare says to create a new one) and its status call had no time limit (a hung
+  call left its check flag set). It now takes a fresh stub for every call and the status call gives up after 5 s.
+- **One reply over two workers — fan-out (Nov 30):** ChatterBox speaks one sentence after another, so a long reply
+  takes as long as all its sentences. When two or more workers are ready, the hub splits a reply of several sentences
+  into chunks (the workers' part sizes: the first ≤ 80 characters, then ≤ 160, cut at sentence ends — the API has
+  already written numbers, rupees and grams as Hindi words, so no amount is cut) and gives each chunk to the next free
+  worker, lowest first. Audio goes to the app in the reply's order: a chunk that is ready early waits for the ones
+  before it. A chunk whose worker fails, stalls or disconnects before any of its audio went out is spoken by the other
+  worker (once); after that the reply ends where it got to (repeating words would be worse). Interrupting cancels
+  every chunk on every worker. One worker ready, a one-sentence reply, or a reply outside the rollout share → the whole
+  text on one worker, exactly as before. Workers need nothing new (a chunk is an ordinary request). The trade-off: a
+  split reply holds two GPU workers, so another shop's reply in that moment finds none free (shown as text). It only
+  starts when two workers are ready at once — the API keeps one worker for the assistant, so today that is when
+  marketing workers are up too.
 - **Old workers are replaced:** sessions carry `WORKER_NOTEBOOK_VERSION` (`worker-session.notebook.ts`); one started
   with an older notebook is stopped at its next idle poll after a deploy, and a new one is started at once when it was
   speaking for the assistant. Bump the version whenever the worker notebook changes.
 - **Lane status:** every poll carries the voice lane's state, shown in admin → Kaggle health → the account's
   `worker.aiVoice`: `engine` (off / cold / starting / ready / paused), `connected` (to the gateway), `warmSeconds`
-  (model load), `firstAudioSeconds` (last reply), `spoken` / `failed`, `error`.
+  (model load), `firstAudioSeconds` (last reply), `spoken` / `failed`, `error`, and `lastReply` — where the last
+  reply's time went: `chars`, `parts`, `generateSeconds` (ChatterBox), `convertSeconds` (MP3), `sendSeconds` (to the
+  gateway), `totalSeconds`.
 - **Both T4s:** one ChatterBox reply cannot be split over two GPUs (each sentence is generated token by token; moving
   activations between the cards costs more than it saves). The engine runs on the GPU with room (normally GPU 1);
-  GPU 0 stays free for image / video work. A second engine would only help replies of several sentences.
+  GPU 0 stays free for image / video work. Replies of several sentences can use two engines at once (fan-out, above);
+  a second engine on the same worker's other T4 — a second lane to the hub — would let fan-out work with the single
+  worker the assistant keeps (not built yet).
+- **Accounts stuck "setting up" (Dec 1):** two accounts sat in SETTING_UP for 5+ hours with no setup job running —
+  out of renders and of the assistant's voice. Setup jobs do not count as waiting work, so one sent back by Kaggle's
+  2-session limit was never tried again, and nothing noticed an account left setting up without a setup job. Now: such
+  a setup is re-queued with a dispatch in 2 min, `syncAccounts` restarts the setup of an account setting up without a
+  setup job, and the assistant asking for a worker nudges a dispatch when a setup has not moved for 10 min.
 - **Boot watch:** every warm worker is checked with Kaggle 3 minutes after its push and every 3 minutes until it
   reports ready (`watchBoot`, rules in `kaggle-rules.ts` → `bootCheck`). Kaggle kept it queued 8 min (no GPU for the
   account), the notebook stopped (error / ended), or Kaggle runs it but it never reached the API in 10 min (no
@@ -129,14 +174,30 @@ API (speech plan: Devanagari → chatterbox) ─► gateway session ─► TtsHu
   30 min of the first ask; the app's warm-up keeps counting from the first ask). Before this, nothing looked at a
   booting worker until the next dispatch, and it held "starting" for 25 min. Admin → Kaggle health shows a booting
   worker's Kaggle state (`kaggleState`, `kaggleMessage`) and whether it reached the API (`reportedAt`).
-- **Fallback (Kaggle not free):** no worker connected, none idle with its engine up, or no first audio within 9 s →
+- **Fallback (Kaggle not free):** no worker connected, none idle with its engine up, or no first audio within 45 s →
   the reply is spoken by Cloudflare when it is in Latin letters, otherwise shown as text (Cloudflare's voice cannot
   read Hindi script). Interrupting cancels the request on the worker (dropped from the engine's queue, or stopped).
 
 | Setting | Where | Default |
 | --- | --- | --- |
 | `AI_VOICE_KAGGLE_TTS=false` | API (`ai-config`) | on — Cloudflare only when off |
-| Hub timings (first audio 9 s, whole reply 60 s, demand 10 min) | `cloudflare/voice-gateway/src/tts-hub-core.ts` | |
+| Hub timings (first audio 45 s, 90 s between parts, whole reply 15 min, demand 10 min) | `cloudflare/voice-gateway/src/tts-hub-core.ts` | |
+| `KAGGLE_TTS_FANOUT` — most workers one reply is split over (1 = never split) | gateway vars (`wrangler.toml`) | 2 |
+| `KAGGLE_TTS_FANOUT_PERCENT` — share of replies that may be split (rollout) | gateway vars (`wrangler.toml`) | 25 |
+
+### Measuring Hindi voice latency
+
+1. **Benchmark:** `BB_EMAIL=… BB_PASSWORD=… node scripts/voice-bench.mjs --runs 2` in `cloudflare/voice-gateway`
+   opens a real voice session, waits for the Hindi voice, asks five typed Hindi questions (customers, rupee totals,
+   grams of gold, a long interest summary, 22 vs 24 karat) and prints, per reply, the text / first-audio / whole-reply
+   seconds, then p50 and p95. Every reply's audio is saved as MP3 — listen for numbers, karats and the joins between
+   parts. It uses the account's real data (read-only), its assistant quota and Kaggle GPU time.
+2. **Gateway logs:** `hub.speak.done` has `mode` (single / fanout), `chars`, `chunks`, `workers`, `ms` (whole reply)
+   and `firstAudioMs`; `hub.chunk.done` / `hub.chunk.failed` each chunk of a split reply. Compare p50 / p95 of `ms` by
+   `mode` for replies of similar length.
+3. **Worker:** admin → Kaggle health → `worker.aiVoice.lastReply` (generation vs MP3 vs sending) and `warmSeconds`.
+4. **Rollout:** start at 25 % (the default). Raise `KAGGLE_TTS_FANOUT_PERCENT` (gateway vars, then deploy the gateway)
+   when split replies are faster and the joins sound fine; set `KAGGLE_TTS_FANOUT=1` to turn splitting off.
 | ChatterBox settings (the Voice studio defaults, fixed seed, default voice) | `worker-session.notebook.ts` → `CELL_AI_VOICE` | |
 
 ## 3. Known limitations (accepted)
@@ -308,7 +369,9 @@ Optional: `AI_VOICE_SESSION_MINUTES`, `AI_VOICE_DAILY_MINUTES`, `AI_VOICE_SHOP_D
   unsure / silent / timeout / error, ms, audio ms, language), `turn` (ok or the error code, ms, how the reply is
   spoken), `tts` (engine cloudflare / kaggle, outcome spoken / fallback / unavailable / skipped + reason, first-audio
   ms, segments), `hindi.status`, `error`; the hub: `hub.worker.connected` / `disconnected`, `hub.worker.engine`
-  (voice engine up), `hub.speak.no_worker` (with counts), `first_audio`, `done`, `failed`. Never what was said or
+  (voice engine up), `hub.speak.no_worker` (with counts), `hub.speak.fanout` (a reply split: chunks, workers ready),
+  `first_audio`, `done` / `failed` (mode, chars, chunks, workers, ms, firstAudioMs), `hub.chunk.done` /
+  `hub.chunk.failed` (each chunk of a split reply: worker, ms, retried or not). Never what was said or
   answered (lengths only).
 - **API** (CloudWatch, `byajbazaar-backend-<stage>-api`): `Hindi voice: …` (a worker is up / booting / asked for / none
   can start, with the reason), `Assistant voice: …` (`warmForAssistant`: already up, booting, no account can start one

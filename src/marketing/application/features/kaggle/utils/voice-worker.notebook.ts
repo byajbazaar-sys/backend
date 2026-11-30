@@ -1,4 +1,6 @@
+import { CHATTERBOX_ALIGNMENT_PY } from './chatterbox-alignment.notebook';
 import { VOICE_MODEL_FILES } from './model-cache';
+import { COMFY_CHECKOUT_PY, MODEL_CHECK_PY } from './model-check.notebook';
 import { CELL_REPORTER } from './reel-worker.notebook';
 import { VoiceNotebookJob } from './voice-notebook-job';
 
@@ -34,20 +36,33 @@ def pip(*args):
 
 
 def fetch_model(url, rel):
-    """A model file the cache did not provide: download to <file>.part, rename when complete."""
+    """A model file the cache did not provide (or a broken one: deleted and downloaded again — self-repair): download
+    to <file>.part, rename when complete and whole."""
     dst = os.path.join(COMFY_DIR, rel)
     if os.path.exists(dst) and os.path.getsize(dst) > 0:
-        return
+        problem = model_file_problem(dst)
+        if not problem:
+            return
+        print(f"{rel} is broken ({problem}): downloading it again", flush=True)
+        drop_model_file(dst)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     part = dst + ".part"
     for attempt in range(1, 5):
         try:
             with requests.get(url, stream=True, timeout=(30, 300)) as r:
                 r.raise_for_status()
+                total = int(r.headers.get("Content-Length") or 0) or None
                 with open(part, "wb") as f:
                     for chunk in r.iter_content(16 * 1024 * 1024):
                         f.write(chunk)
+            problem = download_problem(part, total, dst)
+            if problem:
+                os.remove(part)
+                print(f"{rel} download {attempt} came out broken ({problem}); downloading it again", flush=True)
+                time.sleep(5 * attempt)
+                continue
             os.replace(part, dst)
+            trust_model_file(dst)
             return
         except requests.RequestException as exc:
             print(f"{rel} download attempt {attempt} failed: {exc}", flush=True)
@@ -97,25 +112,62 @@ def stop_voice_engine():
 
 def patch_chatterbox():
     """ChatterBox Multilingual seldom stops by itself here: the ComfyUI node runs it without the alignment analyser
-    that ends a sentence, so every sentence ran to 1000 speech tokens (~40 s of audio, mostly noise trimmed off
-    afterwards) and took 40-60 s on a T4 — the assistant's Hindi replies timed out. Speech is 25 tokens a second,
-    about 2 per character: cap the tokens at about twice that so a sentence takes seconds."""
-    path = f"{NODE_DIR}/local_chatterbox/chatterbox/mtl_tts.py"
+    that ends a sentence, so every sentence ran to its token limit — first 1000 tokens (40-60 s on a T4: the
+    assistant's Hindi replies timed out), then a cap that still left seconds of made-up words after every answer.
+    1. bb_inference.py: the official analyser, made safe for a long-running worker — a sentence stops when its text is
+       spoken (the node's own code runs if anything fails).
+    2. A token cap at about 1.4x the measured speech rate (~1.8 tokens per Hindi character, 25 tokens a second), for
+       sentences the analyser does not stop (very short ones) or when it cannot run."""
+    base = f"{NODE_DIR}/local_chatterbox/chatterbox"
+    try:
+        t3_path = f"{base}/models/t3/t3.py"
+        with open(t3_path, encoding="utf-8") as f:
+            t3_src = f.read()
+        with open(f"{base}/models/t3/bb_inference.py", "w", encoding="utf-8") as f:
+            f.write(BB_INFERENCE_PY)
+        if "BB_ALIGNMENT_STOP" in t3_src:
+            pass
+        elif "class T3(" not in t3_src:
+            print("ChatterBox patch: alignment stop not applied, the node changed upstream", flush=True)
+        else:
+            with open(t3_path, "a", encoding="utf-8") as f:
+                f.write(BB_INFERENCE_INSTALL)
+            print("ChatterBox patch: sentences stop when their text is spoken", flush=True)
+    except OSError as exc:
+        print("ChatterBox patch: alignment stop not applied:", exc, flush=True)
+
+    path = f"{base}/mtl_tts.py"
     try:
         with open(path, encoding="utf-8") as f:
             src = f.read()
     except OSError as exc:
         print("ChatterBox patch: file not found (sentences may be slow):", exc, flush=True)
         return
-    if "BB_TOKEN_CAP" in src:
+    cap = "max_new_tokens=min(1000, 30 + int(2.5 * len(text))),  # BB_TOKEN_CAP"
+    if cap in src:
         return
-    old = "max_new_tokens=1000,"
-    if src.count(old) != 1:
-        print("ChatterBox patch: not applied, the node changed upstream (sentences may be slow)", flush=True)
-        return
+    patched = re.sub(r"max_new_tokens=min\(1000, [^\n]*# BB_TOKEN_CAP", lambda _: cap, src)  # an older cap
+    if patched == src:
+        old = "max_new_tokens=1000,"
+        if src.count(old) != 1:
+            print("ChatterBox patch: not applied, the node changed upstream (sentences may be slow)", flush=True)
+            return
+        patched = src.replace(old, cap)
     with open(path, "w", encoding="utf-8") as f:
-        f.write(src.replace(old, "max_new_tokens=min(1000, 60 + 3 * len(text)),  # BB_TOKEN_CAP"))
+        f.write(patched)
     print("ChatterBox patch: speech tokens capped by the text length", flush=True)
+
+
+BB_INFERENCE_PY = json.loads(__BB_INFERENCE_JSON__)
+BB_INFERENCE_INSTALL = """
+
+# BB_ALIGNMENT_STOP (ByajBazaar): stop each sentence when its text is spoken - see bb_inference.py.
+try:
+    from .bb_inference import install as _bb_install
+    _bb_install(T3)
+except Exception as _bb_exc:  # the node keeps its own inference
+    print("ChatterBox patch: alignment stop not installed:", _bb_exc, flush=True)
+"""
 
 
 def start_voice_engine(gpu):
@@ -149,9 +201,10 @@ try:
     os.makedirs(OUT_DIR, exist_ok=True)
     running = WORKER.get("comfy_voice")
     if not (running and running["proc"].poll() is None):
-        if not os.path.isdir(COMFY_DIR):
-            subprocess.run(["git", "clone", "--depth", "1", "https://github.com/comfyanonymous/ComfyUI.git", COMFY_DIR],
-                           check=True)
+        if comfy_checkout(COMFY_DIR):  # missing or half-cloned: a whole fresh copy (models kept)
+            WORKER.pop("comfy_requirements", None)
+            WORKER.pop("video_installed", None)
+            WORKER.pop("voice_installed", None)
         if not os.path.isdir(NODE_DIR):
             subprocess.run(["git", "clone", "--depth", "1", NODE_REPO, NODE_DIR], check=True)
         if not WORKER.get("voice_installed"):
@@ -372,7 +425,13 @@ except Exception as exc:
  * ByajBazaar AI voice lane runs this same code (quietly) to bring the engine up for the assistant.
  */
 export function voiceEngineSource(): string {
-  return CELL_VOICE_ENGINE.replace('__VOICE_MODEL_FILES__', () => VOICE_FILES_PY);
+  return (
+    MODEL_CHECK_PY +
+    COMFY_CHECKOUT_PY +
+    CELL_VOICE_ENGINE.replace('__VOICE_MODEL_FILES__', () => VOICE_FILES_PY).replace('__BB_INFERENCE_JSON__', () =>
+      JSON.stringify(JSON.stringify(CHATTERBOX_ALIGNMENT_PY)),
+    )
+  );
 }
 
 /** VOICE_MODEL_FILES as a Python list of (url, path) tuples (JSON strings are valid Python strings). */
@@ -400,7 +459,7 @@ export function buildVoiceWorkerNotebook(job: VoiceNotebookJob): Record<string, 
         `# ByajBazaar voice worker\n\nAuto-generated for job \`${job.jobId}\` — do not edit. ChatterBox Multilingual TTS.`,
       ),
       code(reporter),
-      code(CELL_VOICE_ENGINE.replace('__VOICE_MODEL_FILES__', () => VOICE_FILES_PY)),
+      code(voiceEngineSource()),
       code(CELL_VOICE_RENDER),
     ],
   };

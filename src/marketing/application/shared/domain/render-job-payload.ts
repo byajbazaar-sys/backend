@@ -50,4 +50,11 @@ export interface RenderJobPayload {
   session?: WorkerSessionPayload;
   /** SETUP jobs for a ready account that only (re)build its model cache dataset. */
   cacheOnly?: boolean;
+  /**
+   * SETUP (cache-only) jobs: a session found broken files in the account's model cache — build it again from fresh
+   * downloads and replace it, even though the dataset exists.
+   */
+  rebuildCache?: boolean;
+  /** Work jobs: how often the job was put back in the queue because its GPU worker's setup broke (self-repair). */
+  repairs?: number;
 }

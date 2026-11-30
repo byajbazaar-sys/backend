@@ -85,6 +85,10 @@ import {
   OAUTH_CODES_REPOSITORY,
   OAUTH_TOKENS_REPOSITORY,
   OAUTH_CLIENT_METADATA_FETCHER,
+  VENDORS_REPOSITORY,
+  VENDOR_CATALOGUE_REPOSITORY,
+  PURCHASES_REPOSITORY,
+  VENDOR_STOCK_PORT,
 } from '../application';
 import { AppIntegrityService } from './app-integrity';
 import { LambdaFunctionInvoker } from './aws-lambda';
@@ -142,10 +146,14 @@ import {
   OAuthGrantsRepository,
   OAuthCodesRepository,
   OAuthTokensRepository,
+  VendorsRepository,
+  VendorCatalogueRepository,
+  PurchasesRepository,
   generateDataSourceOptions,
   ENTITIES,
   SEEDS,
 } from './persistence';
+import { VendorInventoryStockAdapter } from './purchasing';
 import { ExpoPushNotificationService } from './push';
 import { RedisOptions, RedisService, RedisCacheService } from './redis';
 import { FileStorageMock, UsersFileStorage } from './s3';
@@ -262,6 +270,11 @@ import { WebSocketMessageService } from './websocket';
     { provide: OAUTH_CODES_REPOSITORY, useClass: OAuthCodesRepository },
     { provide: OAUTH_TOKENS_REPOSITORY, useClass: OAuthTokensRepository },
     { provide: OAUTH_CLIENT_METADATA_FETCHER, useClass: CimdClientMetadataFetcher },
+    // Vendors & purchases (separate from inventory; VENDOR_STOCK_PORT is its only bridge to stock).
+    { provide: VENDORS_REPOSITORY, useClass: VendorsRepository },
+    { provide: VENDOR_CATALOGUE_REPOSITORY, useClass: VendorCatalogueRepository },
+    { provide: PURCHASES_REPOSITORY, useClass: PurchasesRepository },
+    { provide: VENDOR_STOCK_PORT, useClass: VendorInventoryStockAdapter },
     {
       provide: SUBSCRIPTIONS_REPOSITORY,
       useClass: SubscriptionsRepository,
@@ -521,6 +534,10 @@ import { WebSocketMessageService } from './websocket';
     OAUTH_CODES_REPOSITORY,
     OAUTH_TOKENS_REPOSITORY,
     OAUTH_CLIENT_METADATA_FETCHER,
+    VENDORS_REPOSITORY,
+    VENDOR_CATALOGUE_REPOSITORY,
+    PURCHASES_REPOSITORY,
+    VENDOR_STOCK_PORT,
     SUBSCRIPTIONS_REPOSITORY,
     PAYMENT_ORDERS_REPOSITORY,
     PAYMENTS_REPOSITORY,

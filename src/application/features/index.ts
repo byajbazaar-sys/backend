@@ -15,6 +15,7 @@ export * from './oauth';
 export * from './payments';
 export * from './pos';
 export * from './public-catalog';
+export * from './purchasing';
 export * from './sales-bills';
 export * from './support';
 export * from './shops';

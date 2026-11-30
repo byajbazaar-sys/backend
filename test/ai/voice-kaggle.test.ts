@@ -20,6 +20,7 @@ import {
   buildWorkerSessionNotebook,
   workersNeeded,
 } from '../../src/marketing/application/features/kaggle/utils';
+import { CHATTERBOX_ALIGNMENT_PY } from '../../src/marketing/application/features/kaggle/utils/chatterbox-alignment.notebook';
 
 process.env.AI_VOICE_GATEWAY_URL = 'wss://voice.test';
 process.env.AI_VOICE_TICKET_SECRET = 's'.repeat(48);
@@ -304,10 +305,24 @@ describe('the warm worker notebook', () => {
     assert.match(code, /for index, part in enumerate\(parts\):[\s\S]*?"tts": ai_node\(/);
     assert.doesNotMatch(code, /graph\[f"tts\{i\}"\]/);
     assert.match(code, /AI_FIRST_PART, AI_PART_LIMIT, AI_MAX_PARTS = 80, 160, 100/, 'the whole reply, not 10 parts');
+    // The first part stays short even when it holds several short sentences (they were merged up to 160 characters,
+    // and the first audio waited for all of them). Same rule as the gateway's splitReply.
+    assert.match(code, /limit = AI_PART_LIMIT if parts else AI_FIRST_PART/);
+    assert.doesNotMatch(code, /limit = AI_FIRST_PART if not parts and not current else AI_PART_LIMIT/);
+    // Where a reply's time goes (generating / MP3 conversion / sending), reported with the lane state.
+    assert.match(code, /"error": None, "lastReply": None\}/);
+    assert.match(code, /timing\["generateSeconds"\] \+= time\.time\(\) - part_started/);
+    assert.match(code, /timing\["convertSeconds"\] \+= time\.time\(\) - mark/);
+    assert.match(code, /AI\["diag"\]\["lastReply"\] = /);
     // ChatterBox Multilingual ran every sentence to 1000 speech tokens (40-60 s on a T4): capped by the text length,
     // patched into the node before the engine starts.
     assert.match(code, /def patch_chatterbox\(\)/);
-    assert.match(code, /max_new_tokens=min\(1000, 60 \+ 3 \* len\(text\)\)/);
+    // Measured: Hindi speech is ~1.8 tokens per character; the cap leaves ~40 % on top (it used to allow ~2x plus
+    // 60 tokens, and every sentence ran to it, ending in made-up words).
+    assert.match(code, /max_new_tokens=min\(1000, 30 \+ int\(2\.5 \* len\(text\)\)\)/);
+    // A sentence stops when its text is spoken: the official multilingual alignment analyser, written into the node.
+    assert.match(code, /BB_INFERENCE_PY = json\.loads\(/);
+    assert.match(code, /from \.bb_inference import install as _bb_install/);
     assert.match(code, /patch_chatterbox\(\) {2}# before the engine imports the node/);
     // The ChatterBox node turns its own errors into a one-sample silent clip: that is a failure, not speech.
     assert.equal((code.match(/< AI_MIN_AUDIO_BYTES/g) ?? []).length, 2, 'checked for the warm-up and for replies');
@@ -325,5 +340,30 @@ describe('the warm worker notebook', () => {
         assert.equal(result.status, 0, result.stderr.toString());
       }
     }
+  });
+});
+
+describe('ChatterBox alignment stop (bb_inference.py, written into the node on the workers)', () => {
+  it('uses the official multilingual heads, asks only those layers for attention, and cleans up after each sentence', () => {
+    const py = CHATTERBOX_ALIGNMENT_PY;
+    assert.match(py, /ALIGNED_HEADS = \[\(12, 15\), \(13, 11\), \(9, 2\)\]/);
+    // The prompt pass runs exactly as the node runs it; the one-token steps ask no layer for attention weights
+    // (the node asked all 30 on every token: the slow attention path).
+    assert.match(py, /past_key_values=None, use_cache=True, output_attentions=True/);
+    assert.match(py, /past_key_values=past, output_attentions=False/);
+    assert.match(py, /finally:\n\s+spy\.remove\(\)/, 'hooks removed after every sentence');
+    // Never worse than the node: its own inference on any failure.
+    assert.match(py, /except Exception as exc:[\s\S]*?return original\(self, \*\*kwargs\)/);
+    assert.match(py, /print\(f"BB T3: /, 'each sentence says how it ended (reported in admin health)');
+    assert.doesNotMatch(py, /`|\$\{/, 'safe inside the String.raw template');
+  });
+
+  it('is valid Python', () => {
+    const run = spawnSync('python3', ['-c', 'import ast,sys; ast.parse(sys.stdin.read())'], {
+      input: CHATTERBOX_ALIGNMENT_PY,
+      encoding: 'utf8',
+    });
+    if (run.error) return; // no Python on this machine
+    assert.equal(run.status, 0, run.stderr);
   });
 });
