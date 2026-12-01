@@ -49,6 +49,21 @@ export const OAUTH_SCOPES: readonly OAuthScope[] = [
       'Prepare new loans, interest or principal payments and deposits. Each one is saved only after you confirm it.',
   },
   {
+    id: 'marketing:read',
+    module: 'marketing',
+    level: 'view',
+    title: 'View marketing and Instagram posts',
+    description: 'See your AI photos and reels, music tracks and scheduled Instagram posts, and draft captions.',
+  },
+  {
+    id: 'marketing:write',
+    module: 'marketing',
+    level: 'edit',
+    title: 'Make marketing and schedule Instagram posts',
+    description:
+      'Start AI photoshoots and reels of your stock, and schedule or cancel Instagram posts. Each one happens only after you confirm it.',
+  },
+  {
     id: 'reports:read',
     module: 'reports',
     level: 'view',

@@ -89,9 +89,13 @@ export class AiToolRegistry {
     return [...this.byAction.values()];
   }
 
-  /** The tools this person may use right now, in a stable order (keeps the provider's prompt cache warm). */
+  /**
+   * The tools this person may use right now in the in-app assistant, in a stable order (keeps the provider's prompt
+   * cache warm). MCP-only tools are left out (the MCP server lists its own).
+   */
   forActor(actor: AiActor): AiTool[] {
     return this.all()
+      .filter((tool) => !tool.mcpOnly)
       .filter((tool) => tool.available?.() ?? true)
       .filter((tool) => !tool.permission.module || actorCan(actor, tool.permission.module, tool.permission.level))
       .sort((a, b) => a.action.localeCompare(b.action));

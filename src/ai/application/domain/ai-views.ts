@@ -37,7 +37,7 @@ export interface AiPreviewChange {
 
 /** What a write action will do, shown before the person confirms it. */
 export interface AiActionPreview {
-  entity: 'inventory' | 'customer' | 'loan' | 'payment' | 'deposit';
+  entity: 'inventory' | 'customer' | 'loan' | 'payment' | 'deposit' | 'marketing';
   mode: 'create' | 'update' | 'delete';
   title: string;
   summary: string;

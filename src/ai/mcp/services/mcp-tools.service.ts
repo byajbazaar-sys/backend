@@ -162,16 +162,20 @@ export class AiMcpToolsService {
       name: CONFIRM_TOOL,
       title: 'Confirm and save a preview',
       description:
-        'Saves a preview (a new item, customer, loan, payment or deposit) exactly as it was shown — the only tool ' +
-        'that changes shop data. Call it only after the user clearly agreed to that preview in this chat. Send the ' +
-        'actionId and payloadHash the preview returned. Confirming the same preview again returns the same result.',
+        'Carries out a preview exactly as it was shown — a new or changed item, customer, loan, payment or deposit; an ' +
+        'AI photoshoot or reel started; Instagram posts scheduled (they go out publicly) or a scheduled post ' +
+        'cancelled. The only tool that changes shop data; some changes (cancelling a post) cannot be undone. Call it ' +
+        'only after the user clearly agreed to that preview in this chat. Send the actionId and payloadHash the ' +
+        'preview returned. Confirming the same preview again returns the same result.',
       inputSchema: inputSchemaOf(actionRef),
       annotations: {
         title: 'Confirm and save a preview',
         readOnlyHint: false,
-        destructiveHint: false,
+        // It can change or cancel existing records (item updates, cancelling a scheduled post).
+        destructiveHint: true,
         idempotentHint: true,
-        openWorldHint: false,
+        // Scheduled Instagram posts go out publicly.
+        openWorldHint: true,
       },
       securitySchemes,
       _meta: {

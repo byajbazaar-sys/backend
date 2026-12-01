@@ -375,7 +375,9 @@ export class AiOrchestratorService {
     }
     state.toolCalls++;
 
-    const tool = this.registry.byWireName(call.name);
+    const found = this.registry.byWireName(call.name);
+    // MCP-only tools are never offered here, so a call to one is treated like an unknown name.
+    const tool = found && !found.mcpOnly ? found : undefined;
     if (!tool) {
       await this.audit.record({
         event: EAiAuditEvent.ToolRejected,

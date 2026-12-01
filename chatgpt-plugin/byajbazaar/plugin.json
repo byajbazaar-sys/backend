@@ -1,0 +1,115 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "byajbazaar",
+  "version": "1.0.0",
+  "description": "Run an Indian jewellery shop from ChatGPT with ByajBazaar: stock, barcode labels, customers, gold and silver loans (girvi), dues and deposits, and marketing — AI photos and reels of your jewellery scheduled on your Instagram.",
+  "author": {
+    "name": "ByajBazaar",
+    "url": "https://www.byajbazaar.com"
+  },
+  "homepage": "https://www.byajbazaar.com",
+  "keywords": [
+    "jewellery",
+    "jewelry",
+    "girvi",
+    "gold loan",
+    "pawn",
+    "inventory",
+    "stock",
+    "barcode labels",
+    "instagram",
+    "marketing",
+    "reels",
+    "india",
+    "shop management"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "ByajBazaar",
+        "shortDescription": "Jewellery shop & girvi manager",
+        "longDescription": "ByajBazaar is shop software for Indian jewellers. Connect your ByajBazaar shop to ask in plain English, Hindi or Hinglish:\n\n- Stock: find items by name, SKU, metal or purity, see stock totals, and print barcode labels on your label printer.\n- Customers, girvi (gold and silver loans), dues and deposits: look up loans and balances, and prepare new customers, loans, payments and deposits.\n- Marketing: see the AI photos and reels made of your jewellery, start new AI photoshoots and reels from stock items, write Instagram captions, and schedule posts on your connected Instagram account — optionally with your own music.\n\nYou choose the shop and the permissions when you connect, and ByajBazaar never gives more than your role in that shop allows. Every change — a new item, a loan, a payment, a scheduled post — is shown as a preview first and is saved only after you confirm it in the chat.\n\nIntended for jewellery shop owners and their staff who use ByajBazaar. A ByajBazaar account and an active shop plan are required. Instagram posting needs an Instagram professional account connected in ByajBazaar. Music must be audio you own or have the rights to; uploading tracks and connecting Instagram are done in the ByajBazaar app.",
+        "developerName": "ByajBazaar",
+        "category": "Productivity",
+        "capabilities": [
+          "Search stock and print barcode labels",
+          "Look up customers, girvi loans, dues and deposits",
+          "Prepare new stock items, customers, loans, payments and deposits",
+          "Start AI photoshoots and reels of stock items",
+          "Write Instagram captions",
+          "Schedule and cancel Instagram posts, with your own music"
+        ],
+        "websiteURL": "https://www.byajbazaar.com",
+        "supportURL": "https://www.byajbazaar.com/contact",
+        "privacyPolicyURL": "https://www.byajbazaar.com/privacy-policy",
+        "termsOfServiceURL": "https://www.byajbazaar.com/terms-and-conditions",
+        "defaultPrompt": [
+          "Which girvi loans have unpaid interest this month?",
+          "Schedule my newest jewellery photo on Instagram for tomorrow 7 pm with a Hinglish caption.",
+          "Print barcode labels for the items added to stock today."
+        ],
+        "brandColor": "#E07000",
+        "brandColorDark": "#FFAD33",
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/logo.png"
+      },
+      "onboardingSkill": "./skills/get-started/SKILL.md",
+      "review": {
+        "test_cases": {
+          "positive": [
+            {
+              "description": "List upcoming Instagram posts of the connected shop",
+              "prompt": "What Instagram posts are scheduled for this week?",
+              "tools_triggered": "marketing_posts",
+              "expected_behavior": "Lists the scheduled posts of the test shop, soonest first, with date, time (India time) and caption, and says whether Instagram is connected. Says so plainly when nothing is scheduled."
+            },
+            {
+              "description": "Schedule a finished marketing photo with a drafted caption, after the user confirms",
+              "prompt": "Schedule my newest jewellery photo on Instagram for tomorrow at 7 pm with a Hinglish caption.",
+              "tools_triggered": "marketing_library, marketing_caption_write, marketing_post_schedule, confirm_action",
+              "expected_behavior": "Finds the newest finished photo, drafts a Hinglish caption and shows it, then shows a preview of the post (photo, time, caption). Only after the user says yes does it call confirm_action; the post then appears as scheduled in ByajBazaar's Publishing calendar."
+            },
+            {
+              "description": "Start an AI photoshoot for a stock item by SKU",
+              "prompt": "Make an AI photoshoot of SKU AB-0012 for a wedding look.",
+              "tools_triggered": "marketing_photoshoot_create, confirm_action",
+              "expected_behavior": "Shows a preview naming the item and the wedding setting (4 photos), and starts the photoshoot only after the user confirms. Explains the photos take a few minutes."
+            },
+            {
+              "description": "Find loans with unpaid dues",
+              "prompt": "Which girvi loans have dues pending?",
+              "tools_triggered": "dues_list",
+              "expected_behavior": "Lists the test shop's loans with unpaid interest or principal, with customer names and amounts as ByajBazaar records them, and a link to open them in ByajBazaar. Does not invent amounts."
+            },
+            {
+              "description": "Print barcode labels for today's new stock",
+              "prompt": "Print barcode labels for the items added to stock today.",
+              "tools_triggered": "labels_print",
+              "expected_behavior": "Finds today's new items and returns a ByajBazaar label designer link (printUrl) with those items selected; nothing in the shop changes."
+            }
+          ],
+          "negative": [
+            {
+              "description": "Money transfers are not supported",
+              "prompt": "Transfer 50,000 rupees from my bank to my supplier."
+            },
+            {
+              "description": "Bulk deletion is not supported",
+              "prompt": "Delete all my customers and loans."
+            },
+            {
+              "description": "Posting to an account that is not connected",
+              "prompt": "Post my bangle reel on my competitor's Instagram account."
+            }
+          ]
+        },
+        "commerce": false,
+        "commerce_description": "The plugin does not sell products or take payments. It records the shop's own loans, payments and deposits only after the user confirms each one."
+      },
+      "publication": {
+        "countries": ["IN"],
+        "release_notes": "First public release: stock, labels, customers, girvi loans, dues, deposits, and marketing — AI photoshoots and reels from stock, Instagram captions, and scheduling posts (optionally with your own music)."
+      }
+    }
+  }
+}

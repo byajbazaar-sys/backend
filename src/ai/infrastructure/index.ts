@@ -16,3 +16,4 @@ export * from './persistence/ai-voice.repository';
 export * from './adapters/byajbazaar-voice-access.adapter';
 export * from './adapters/byajbazaar-voice-gpu.adapter';
 export * from './adapters/byajbazaar-mcp-access.adapter';
+export * from './adapters/byajbazaar-marketing.adapter';

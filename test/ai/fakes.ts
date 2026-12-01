@@ -28,6 +28,7 @@ import {
   IAiExecutionsRepository,
   IAiInventoryGateway,
   IAiLanguageModel,
+  IAiMarketingGateway,
   IAiMessagesRepository,
   IAiQueue,
   IAiUsageRepository,
@@ -45,6 +46,7 @@ import {
   knowledgeSearchTool,
   labelsPrintTool,
   loansTools,
+  marketingTools,
   reportsOverviewTool,
 } from '../../src/ai/application/tools';
 
@@ -421,7 +423,11 @@ export class MemoryInventory implements IAiInventoryGateway {
 
 // ------------------------------------------------------------------ the assistant, wired with fakes
 
-export function assistant(options: { knowledge?: boolean } = {}) {
+/**
+ * The assistant with fakes. `marketing` adds the Marketing tools (MCP only) backed by that gateway; without it the
+ * registry is exactly the in-app assistant's.
+ */
+export function assistant(options: { knowledge?: boolean; marketing?: IAiMarketingGateway } = {}) {
   const config = new AiConfig();
   const model = new ScriptedModel();
   const inventory = new MemoryInventory();
@@ -465,6 +471,7 @@ export function assistant(options: { knowledge?: boolean } = {}) {
     reportsOverviewTool(inventory, loans, deposits),
     appNavigateTool(),
     knowledgeSearchTool(knowledge),
+    ...(options.marketing ? marketingTools(options.marketing, inventory) : []),
   ]);
   const orchestrator = new AiOrchestratorService(
     config,

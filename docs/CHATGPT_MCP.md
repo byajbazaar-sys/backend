@@ -65,6 +65,8 @@ everything is still a preview until confirmed.
 | `customers:write` | customers · edit | Previews of new customers |
 | `loans:read` | loans · view | Loans, dues, deposits |
 | `loans:write` | loans · edit | Previews of loans, payments, deposits |
+| `marketing:read` | marketing · view | AI photos / reels, Instagram posts, music tracks, captions |
+| `marketing:write` | marketing · edit | Previews of AI photoshoots / reels, scheduling and cancelling Instagram posts |
 | `reports:read` | reports · view | Business overview |
 
 A write scope includes reading. Tools the connection's scopes don't allow are not listed; calling one anyway
@@ -89,6 +91,19 @@ The in-app assistant's tools (`src/ai/application/tools`), opted in by `src/ai/m
 | `knowledge_search` | any | Only when the knowledge index is set up. |
 | `confirm_action`, `cancel_action` | the write scope of the preview | MCP only. The **only** tool that saves anything. |
 | `account_profile` | any | Which shop and person (ChatGPT's `openai/profile` tool). |
+| `marketing_library`, `marketing_posts`, `marketing_music_tracks`, `marketing_caption_write` | marketing:read | MCP only. Finished photos / reels with the `ref` to schedule, posts + Instagram status, tracks, AI captions (nothing saved). |
+| `marketing_photoshoot_create`, `marketing_reel_create` | marketing:write | MCP only, preview. Start from stock items (id or SKU, 1–5). |
+| `marketing_post_schedule` | marketing:write | MCP only, preview. 1–10 posts at their own times (or one carousel), optional `music` (every post becomes a reel). Checked again on confirm (media, track, Instagram connection). |
+| `marketing_post_cancel` | marketing:write | MCP only, preview. Scheduled posts only. |
+
+**MCP-only tools.** The Marketing tools (`src/ai/application/tools/marketing`, `mcpOnly: true`) are never offered to
+the in-app assistant (the app has its own Marketing screens). They reach Marketing through
+`infrastructure/adapters/byajbazaar-marketing.adapter.ts`, which looks Marketing's services up on first use
+(`ModuleRef`, like the voice GPU adapter) — the AI module doesn't import the Marketing module.
+
+**Annotations.** Previews are `readOnlyHint: true`. `confirm_action` is `readOnlyHint: false`,
+`destructiveHint: true` (it can update items or cancel a scheduled post) and `openWorldHint: true` (scheduled
+Instagram posts go out publicly).
 
 **Changes are two steps.** A write tool stores a pending action — the assistant's own lifecycle
 (`ai_pending_actions`, 15-minute expiry, payload hash, one execution, permission re-checked at confirmation) — and
@@ -172,3 +187,30 @@ New tool `labels.print` (`src/ai/application/tools/inventory/labels.tools.ts`), 
 | Tool says the role doesn't allow it | The person's role in that shop — the owner can change it in Team. |
 | Tool says the plan has ended | The shop owner renews in Plan & billing. |
 | Label link opens the wrong shop | It carries `?shop=`; the web app switches unless photo uploads are still running (finish them, open the link again). |
+
+## 10. Listing the plugin in the ChatGPT plugin directory
+
+The package is in `chatgpt-plugin/byajbazaar/` (Agent Plugins format: `plugin.json`, `mcp.json`, `skills/`, `assets/`).
+Build the upload ZIPs with `python3 chatgpt-plugin/build-zip.py` → `chatgpt-plugin/dist/`:
+
+- `byajbazaar-plugin-<version>.zip` — upload this one. `mcp.json` declares OAuth (`client.mode: cimd`, DCR fallback)
+  and the default scopes under `extensions["com.openai"].auth`, as OpenAI's docs describe.
+- `byajbazaar-plugin-<version>-plain.zip` — `mcp.json` with only `type` + `url` (the strict Agent Plugins schema; auth
+  is then found by OAuth discovery). Only if the portal rejects the first.
+
+The script checks OpenAI's listing limits (name ≤ 30, subtitle ≤ 30, description ≤ 4000, three prompts ≤ 128, the four
+HTTPS URLs, icons, 5 positive + 3 negative review cases, skill frontmatter). Bump `version` in `plugin.json` for every
+new upload; tool changes on the server don't need a new ZIP (the portal rescans).
+
+Before connecting the MCP server in the portal:
+
+1. **Branded MCP URL.** The package uses `https://www.byajbazaar.com/api/v1/mcp` (domain verification can't be done on
+   the API Gateway host). Set `MCP_PUBLIC_URL=https://www.byajbazaar.com` on the API and redeploy, then check
+   `https://www.byajbazaar.com/.well-known/oauth-protected-resource/api/v1/mcp` shows that URL as `resource`.
+   Existing ChatGPT connections made with the old URL must reconnect.
+2. **Domain verification.** The portal shows a token: set it as `OPENAI_APPS_CHALLENGE` on the web app (Vercel) and
+   redeploy; `https://www.byajbazaar.com/.well-known/openai-apps-challenge` then returns it (web app
+   `app/.well-known/openai-apps-challenge/route.ts`).
+3. **Review details.** In the portal enter a demo shop login (no OTP / MFA) with sample stock, loans, finished
+   marketing photos and a connected test Instagram account, and a video walkthrough URL. Credentials never go in the
+   ZIP.

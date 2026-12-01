@@ -13,7 +13,7 @@ import { MCP_SERVER_INSTRUCTIONS } from '../domain/mcp-tool-catalog';
 import { AiMcpPrincipal } from '../ports/mcp.ports';
 
 /** Version of the MCP server reported to clients (bump when tools change shape). */
-export const MCP_SERVER_VERSION = '1.0.0';
+export const MCP_SERVER_VERSION = '1.1.0';
 
 /**
  * One MCP server per HTTP request (stateless Streamable HTTP: no sessions, so any Lambda can answer any request),

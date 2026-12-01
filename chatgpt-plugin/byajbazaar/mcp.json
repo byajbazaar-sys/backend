@@ -1,0 +1,30 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "byajbazaar": {
+      "type": "streamable-http",
+      "url": "https://www.byajbazaar.com/api/v1/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "client": {
+              "mode": "cimd"
+            },
+            "defaultScopes": [
+              "inventory:read",
+              "inventory:write",
+              "customers:read",
+              "customers:write",
+              "loans:read",
+              "loans:write",
+              "marketing:read",
+              "marketing:write",
+              "reports:read"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

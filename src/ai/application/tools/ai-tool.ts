@@ -53,6 +53,11 @@ interface AiToolBase<TInput> {
   auditReads?: boolean;
   /** False hides the tool (e.g. knowledge search without Qdrant). */
   available?(): boolean;
+  /**
+   * Only for MCP clients (the ChatGPT plugin), never offered to the in-app assistant (e.g. Marketing: the app has its
+   * own screens for it, and the in-app model keeps a short tool list).
+   */
+  mcpOnly?: boolean;
 }
 
 /** Runs straight away (reads). */
