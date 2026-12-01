@@ -23,9 +23,11 @@ import {
   CreateImageReelsRequestModel,
   ImageReelResponseModel,
   UploadAudioContentRequestModel,
+  ScheduleWithMusicRequestModel,
 } from './models';
 import { MarketingImageReelsService } from './service';
 import { MARKETING_ADMIN_GROUP } from '../../shared/utils/customer-text';
+import { MarketingScheduledPostResponseModel } from '../instagram/models/marketing-scheduled-post-response.model';
 
 /** Admins also get the raw render details; customers get neutral text. */
 function out<T>(type: ClassConstructor<T>, value: unknown, identity: IIdentity): T {
@@ -116,5 +118,33 @@ export class MarketingImageReelsController {
   @HttpCode(HttpStatus.NO_CONTENT)
   async remove(@Identity() identity: IIdentity, @Param('id', new ParseUUIDPipe()) id: string): Promise<void> {
     await this.reels.remove(identity.userId, id);
+  }
+}
+
+/**
+ * The schedule dialog's "Add music": photos become Reels (one each, or a slideshow) and Reels get the track added, all
+ * made by a worker; the posts are scheduled at once and each waits for its Reel if it is not made by its time.
+ */
+@ApiTags('marketing')
+@ApiBearerAuth('user')
+@UseGuards(ThrottlerGuard, UserAuthGuard, RolesGuard)
+@Controller('marketing/instagram/posts')
+export class MarketingMusicPostsController {
+  constructor(private readonly reels: MarketingImageReelsService) {}
+
+  @Post('with-music')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({ summary: 'Schedule posts with an uploaded audio track (each becomes a Reel)' })
+  async schedule(
+    @Identity() identity: IIdentity,
+    @Body() body: ScheduleWithMusicRequestModel,
+  ): Promise<MarketingScheduledPostResponseModel[]> {
+    return plainToInstance(
+      MarketingScheduledPostResponseModel,
+      await this.reels.scheduleWithMusic(identity.userId, body),
+      {
+        excludeExtraneousValues: true,
+      },
+    );
   }
 }

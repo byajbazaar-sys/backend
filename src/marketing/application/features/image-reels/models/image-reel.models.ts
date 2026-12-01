@@ -4,9 +4,12 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
+  IsDateString,
   IsIn,
   IsInt,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   IsUUID,
@@ -18,6 +21,10 @@ import {
 
 import { IMAGE_REEL_LIMITS, IMAGE_REEL_MODES, KaggleJobStatusResponseModel } from '../../../shared';
 import { CustomerErrorText } from '../../../shared/utils/customer-text';
+import {
+  InstagramPostOptionsModel,
+  ScheduleMarketingPostItemModel,
+} from '../../instagram/models/schedule-marketing-post-request.model';
 
 const L = IMAGE_REEL_LIMITS;
 
@@ -39,8 +46,11 @@ export class ImageReelPhotoRequestModel {
 }
 
 export class CreateImageReelsRequestModel {
-  @ApiProperty({ enum: IMAGE_REEL_MODES, description: 'single: one Reel per photo; slideshow: one Reel of all photos' })
-  @IsIn(IMAGE_REEL_MODES)
+  @ApiProperty({
+    enum: ['single', 'slideshow'],
+    description: 'single: one Reel per photo; slideshow: one Reel of all photos',
+  })
+  @IsIn(['single', 'slideshow'])
   mode: 'single' | 'slideshow';
 
   @ApiProperty({ type: [ImageReelPhotoRequestModel], minItems: 1, maxItems: L.slideshowMaxPhotos })
@@ -90,7 +100,7 @@ export class CreateImageReelsRequestModel {
 export class ImageReelPhotoResponseModel {
   @Expose() @ApiProperty() sourceType: string;
   @Expose() @ApiProperty() sourceId: string;
-  @Expose() @ApiProperty() sourceIndex: number;
+  @Expose() @ApiPropertyOptional({ nullable: true }) sourceIndex: number | null;
   @Expose() @ApiProperty() title: string;
   @Expose() @ApiPropertyOptional() imageUrl?: string;
 }
@@ -119,4 +129,107 @@ export class ImageReelResponseModel {
   @Type(() => KaggleJobStatusResponseModel)
   @ApiPropertyOptional({ type: KaggleJobStatusResponseModel, description: 'The render it is in, while being made' })
   job?: KaggleJobStatusResponseModel | null;
+}
+
+/** The music added to posts: the track, where it starts, and how long photos stay on screen. */
+export class PostMusicRequestModel {
+  @ApiProperty({ format: 'uuid' })
+  @IsUUID()
+  audioTrackId: string;
+
+  @ApiPropertyOptional({ minimum: 0, maximum: L.audioMaxSeconds, description: 'Where in the track the music starts' })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(L.audioMaxSeconds)
+  audioStartSeconds?: number;
+
+  @ApiPropertyOptional({
+    minimum: L.reelMinSeconds,
+    maximum: L.reelMaxSeconds,
+    description: 'A one-photo Reel: its length',
+  })
+  @IsOptional()
+  @IsNumber()
+  @Min(L.reelMinSeconds)
+  @Max(L.reelMaxSeconds)
+  reelSeconds?: number;
+
+  @ApiPropertyOptional({
+    minimum: L.slideMinSeconds,
+    maximum: L.slideMaxSeconds,
+    description: 'A slideshow: each photo',
+  })
+  @IsOptional()
+  @IsNumber()
+  @Min(L.slideMinSeconds)
+  @Max(L.slideMaxSeconds)
+  secondsPerPhoto?: number;
+
+  @ApiPropertyOptional({ description: 'Reels: keep their own sound under the music (default true)' })
+  @IsOptional()
+  @IsBoolean()
+  keepOriginalAudio?: boolean;
+}
+
+/** One post with music: one photo or Reel, or 2+ photos for a slideshow Reel. */
+export class MusicPostRequestModel {
+  @ApiProperty({ type: [ScheduleMarketingPostItemModel], minItems: 1, maxItems: L.slideshowMaxPhotos })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(L.slideshowMaxPhotos)
+  @ValidateNested({ each: true })
+  @Type(() => ScheduleMarketingPostItemModel)
+  items: ScheduleMarketingPostItemModel[];
+
+  @ApiProperty({ format: 'date-time' })
+  @IsDateString()
+  scheduledAt: string;
+
+  @ApiPropertyOptional({ maxLength: 2200, description: 'Defaults to the shared caption' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2200)
+  caption?: string;
+
+  @ApiPropertyOptional({ maxLength: 120, description: 'A slideshow’s name' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  title?: string;
+
+  @ApiPropertyOptional({ type: InstagramPostOptionsModel, description: 'Replaces the shared options for this post' })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => InstagramPostOptionsModel)
+  options?: InstagramPostOptionsModel;
+}
+
+/** Posts scheduled with music: each becomes a Reel (made by a worker) and goes out at its own time. */
+export class ScheduleWithMusicRequestModel {
+  @ApiProperty({ type: [MusicPostRequestModel], minItems: 1, maxItems: L.singleMaxPhotos })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(L.singleMaxPhotos)
+  @ValidateNested({ each: true })
+  @Type(() => MusicPostRequestModel)
+  posts: MusicPostRequestModel[];
+
+  @ApiProperty({ type: PostMusicRequestModel })
+  @IsObject()
+  @ValidateNested()
+  @Type(() => PostMusicRequestModel)
+  music: PostMusicRequestModel;
+
+  @ApiPropertyOptional({ maxLength: 2200 })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2200)
+  caption?: string;
+
+  @ApiPropertyOptional({ type: InstagramPostOptionsModel })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => InstagramPostOptionsModel)
+  options?: InstagramPostOptionsModel;
 }

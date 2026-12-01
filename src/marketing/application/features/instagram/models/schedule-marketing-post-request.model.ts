@@ -177,6 +177,12 @@ export class ScheduleMarketingBatchPostModel extends ScheduleMarketingPostItemMo
   @IsString()
   @MaxLength(2200)
   caption?: string;
+
+  @ApiPropertyOptional({ type: InstagramPostOptionsModel, description: 'Replaces the batch options for this post' })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => InstagramPostOptionsModel)
+  options?: InstagramPostOptionsModel;
 }
 
 /** Separate posts (1–20), each at its own time — e.g. Reels made from photos + audio. */

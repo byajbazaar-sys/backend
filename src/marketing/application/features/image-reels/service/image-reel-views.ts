@@ -24,9 +24,10 @@ export interface AudioUploadView {
 }
 
 export interface ImageReelPhotoView {
-  sourceType: 'campaign' | 'photoshoot';
+  /** imageReel / a campaign Reel: the Reel music was added to (`video` mode). */
+  sourceType: 'campaign' | 'photoshoot' | 'imageReel';
   sourceId: string;
-  sourceIndex: number;
+  sourceIndex: number | null;
   title: string;
   imageUrl?: string;
 }

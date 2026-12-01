@@ -12,8 +12,11 @@ export enum EAudioTrackStatus {
   Ready = 'READY',
 }
 
-/** single = one Reel per photo; slideshow = one Reel showing the photos one after another. */
-export const IMAGE_REEL_MODES = ['single', 'slideshow'] as const;
+/**
+ * single = one Reel per photo; slideshow = one Reel showing the photos one after another; video = music added to a
+ * Reel that already exists (its picture kept, its own sound kept under the music or replaced).
+ */
+export const IMAGE_REEL_MODES = ['single', 'slideshow', 'video'] as const;
 export type ImageReelMode = (typeof IMAGE_REEL_MODES)[number];
 
 /** Audio files a track may be (checked on the file's own bytes, not its name or the browser's type). */

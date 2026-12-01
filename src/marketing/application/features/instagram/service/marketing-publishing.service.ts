@@ -48,6 +48,22 @@ function checkCaptionLimits(caption: string): void {
 
 /** Posts one batch request may schedule. */
 const MAX_BATCH_POSTS = 20;
+/** A post whose Reel with music is still being made goes out this much later, checked again then. */
+const WAIT_FOR_VIDEO_MS = 2 * 60 * 1000;
+/** ...but not for a Reel queued this long ago: something is stuck, and the post fails saying so. */
+const VIDEO_GIVE_UP_MS = 12 * 60 * 60 * 1000;
+
+/** The stored file behind a library item: `pending` when it is a Reel with music still being made. */
+export interface ResolvedPostSource {
+  assetKey: string;
+  title: string;
+  /** A still of a video (its thumbnail), when there is one. */
+  thumbnailKey?: string;
+  pending?: boolean;
+}
+
+/** At publish time: this Reel with music is not made yet. */
+class VideoNotReadyYet extends Error {}
 
 const username = (value: string) => value.trim().replace(/^@/, '').toLowerCase();
 
@@ -129,7 +145,7 @@ export class MarketingPublishingService {
           await this.preparePost(userId, {
             ...post,
             caption: post.caption ?? input.caption ?? '',
-            options: input.options,
+            options: post.options ?? input.options,
           }),
         );
       } catch (err) {
@@ -184,7 +200,8 @@ export class MarketingPublishingService {
     const items: MarketingScheduledPostItem[] = [];
     for (const item of requested) {
       const source = await this.resolveSource(userId, item);
-      if (!(await this.storage.existsAsync(source.assetKey))) {
+      // A Reel with music still being made has no file yet: it is picked up at publish time.
+      if (!source.pending && !(await this.storage.existsAsync(source.assetKey))) {
         throw new BadRequestException(`"${source.title}" is no longer available.`);
       }
       items.push({
@@ -236,21 +253,33 @@ export class MarketingPublishingService {
     }
   }
 
-  async publishDuePosts(): Promise<{ claimed: number; published: number; failed: number }> {
+  async publishDuePosts(): Promise<{ claimed: number; published: number; failed: number; waiting: number }> {
     const due = await this.posts.claimDue(new Date(), 1);
     let published = 0;
     let failed = 0;
+    let waiting = 0;
     for (const post of due) {
       const uploadKeys: string[] = [];
       try {
-        const items = post.items?.length
+        const listed = post.items?.length
           ? post.items
           : [
               {
+                sourceType: post.sourceType,
+                sourceId: post.sourceId,
                 mediaType: post.mediaType === 'REEL' ? ('REEL' as const) : ('IMAGE' as const),
                 assetKey: post.assetKey,
               },
             ];
+        // Reels with music that were still being made when the post was scheduled: their video now.
+        const items: { mediaType: 'IMAGE' | 'REEL'; assetKey: string }[] = [];
+        for (const item of listed) {
+          items.push(
+            item.sourceType === 'imageReel' && !item.assetKey
+              ? { ...item, assetKey: await this.musicReelVideo(post.userId, item.sourceId) }
+              : item,
+          );
+        }
         const urls: { mediaType: 'IMAGE' | 'REEL'; url: string }[] = [];
         for (const [index, item] of items.entries()) {
           let key = item.assetKey;
@@ -286,6 +315,15 @@ export class MarketingPublishingService {
         });
         published += 1;
       } catch (error) {
+        if (error instanceof VideoNotReadyYet) {
+          // Goes out as soon as its video is made (checked again in a couple of minutes).
+          await this.posts.update(post.id, {
+            status: 'SCHEDULED',
+            scheduledAt: new Date(Date.now() + WAIT_FOR_VIDEO_MS),
+          });
+          waiting += 1;
+          continue;
+        }
         const message = (error instanceof Error ? error.message : String(error)).slice(0, 2000);
         await this.posts.update(post.id, { status: 'FAILED', error: message });
         this.logger.error({ postId: post.id, userId: post.userId, err: message }, 'Instagram scheduled post failed');
@@ -305,14 +343,24 @@ export class MarketingPublishingService {
         }
       }
     }
-    return { claimed: due.length, published, failed };
+    return { claimed: due.length, published, failed, waiting };
+  }
+
+  /** The video of a Reel with music, made by now — or VideoNotReadyYet while it is still being made. */
+  private async musicReelVideo(userId: string, reelId: string): Promise<string> {
+    const reel = await this.imageReels.findForUser(reelId, userId);
+    if (!reel) throw new Error('The reel with your music was deleted before it could be posted.');
+    if (reel.status === EImageReelStatus.Ready && reel.videoKey) return reel.videoKey;
+    if (reel.status === EImageReelStatus.Waiting || reel.status === EImageReelStatus.Rendering) {
+      const queuedAt = reel.createdAt ? new Date(reel.createdAt).getTime() : Date.now();
+      if (Date.now() - queuedAt < VIDEO_GIVE_UP_MS) throw new VideoNotReadyYet();
+      throw new Error('The reel with your music took too long to make. Schedule it again.');
+    }
+    throw new Error(`The reel with your music could not be made${reel.error ? `: ${reel.error}` : ''}.`);
   }
 
   /** The stored file behind a library photo / video, after checking it belongs to the user and is finished. */
-  async resolveSource(
-    userId: string,
-    input: ScheduleMarketingPostItemInput,
-  ): Promise<{ assetKey: string; title: string }> {
+  async resolveSource(userId: string, input: ScheduleMarketingPostItemInput): Promise<ResolvedPostSource> {
     if (input.sourceType === 'campaign') {
       const campaign = await this.campaigns.findForUser(input.sourceId, userId);
       if (!campaign) throw new NotFoundException('Campaign not found.');
@@ -320,7 +368,12 @@ export class MarketingPublishingService {
         // A reel is one scene's clip. Campaigns from before clips were the deliverable may still have a merged film.
         if (input.sourceIndex === undefined) {
           if (!campaign.mergedVideoKey) throw new BadRequestException('Choose a finished scene video.');
-          return { assetKey: campaign.mergedVideoKey, title: campaign.title };
+          const first = await this.scenes.findByIndex(campaign.id, 0);
+          return {
+            assetKey: campaign.mergedVideoKey,
+            title: campaign.title,
+            thumbnailKey: first?.imageKey || undefined,
+          };
         }
         if (input.sourceIndex < 0 || input.sourceIndex > 4)
           throw new BadRequestException('Choose a finished scene video.');
@@ -328,7 +381,11 @@ export class MarketingPublishingService {
         if (!clip?.videoKey || clip.videoStatus !== EAssetStatus.Ready) {
           throw new BadRequestException('This scene video is not ready to publish.');
         }
-        return { assetKey: clip.videoKey, title: `${campaign.title} · Video ${clip.index + 1}` };
+        return {
+          assetKey: clip.videoKey,
+          title: `${campaign.title} · Video ${clip.index + 1}`,
+          thumbnailKey: clip.imageKey || undefined,
+        };
       }
       if (input.sourceIndex === undefined || input.sourceIndex < 0 || input.sourceIndex > 4) {
         throw new BadRequestException('Choose a finished campaign image.');
@@ -344,10 +401,15 @@ export class MarketingPublishingService {
       if (input.mediaType !== 'REEL') throw new BadRequestException('A reel made from photos is posted as a reel.');
       const reel = await this.imageReels.findForUser(input.sourceId, userId);
       if (!reel) throw new NotFoundException('Reel not found.');
-      if (reel.status !== EImageReelStatus.Ready || !reel.videoKey) {
-        throw new BadRequestException('This reel is not ready to publish.');
+      const thumbnailKey = reel.photos[0]?.imageKey || undefined;
+      if (reel.status === EImageReelStatus.Ready && reel.videoKey) {
+        return { assetKey: reel.videoKey, title: reel.title, thumbnailKey };
       }
-      return { assetKey: reel.videoKey, title: reel.title };
+      // Still being made: the post waits for it (publishDuePosts).
+      if (reel.status === EImageReelStatus.Waiting || reel.status === EImageReelStatus.Rendering) {
+        return { assetKey: '', title: reel.title, thumbnailKey, pending: true };
+      }
+      throw new BadRequestException('This reel could not be made. Try it again first.');
     }
 
     if (input.mediaType !== 'IMAGE')

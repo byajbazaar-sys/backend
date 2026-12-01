@@ -3,7 +3,12 @@ import { EAttachmentMimeType } from '@shared-libs';
 import { randomUUID } from 'crypto';
 import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 
-import { CreateAudioUploadInput, CreateImageReelsInput } from './image-reel-inputs';
+import {
+  CreateAudioUploadInput,
+  CreateImageReelsInput,
+  PostMusicInput,
+  ScheduleWithMusicInput,
+} from './image-reel-inputs';
 import { AudioTrackView, AudioUploadView, ImageReelView } from './image-reel-views';
 import {
   AUDIO_TRACK_MIME_TYPES,
@@ -12,7 +17,6 @@ import {
   EImageReelStatus,
   ERenderJobKind,
   IMAGE_REEL_LIMITS,
-  IMAGE_REEL_MODES,
   IMarketingAudioTracksRepository,
   IMarketingFileStorage,
   IMarketingImageReelsRepository,
@@ -27,11 +31,13 @@ import {
   MarketingEvents,
   MarketingImageReel,
   MarketingKeys,
+  MarketingPostSourceType,
+  MarketingScheduledPost,
   RENDER_JOBS_REPOSITORY,
   RenderJob,
   probeAudio,
 } from '../../../shared';
-import { MarketingPublishingService } from '../../instagram';
+import { MarketingPublishingService, ScheduleMarketingPostItemInput } from '../../instagram';
 import { MarketingRenderService, kaggleJobStatus } from '../../kaggle';
 
 const L = IMAGE_REEL_LIMITS;
@@ -57,6 +63,22 @@ const UNFINISHED_UPLOAD_MS = 24 * 60 * 60 * 1000;
 /** Failed Reels stay listed (with what went wrong) this long, then they are cleaned up. */
 const FAILED_REEL_KEEP_MS = 14 * 24 * 60 * 60 * 1000;
 const LIST_LIMIT = 100;
+
+type NewReel = Omit<MarketingImageReel, 'id' | 'createdAt' | 'updatedAt'>;
+/** What every Reel of one request shares. */
+type ReelCommon = Pick<
+  NewReel,
+  | 'userId'
+  | 'batchId'
+  | 'audioTrackId'
+  | 'audioKey'
+  | 'audioName'
+  | 'audioStartSeconds'
+  | 'videoKey'
+  | 'status'
+  | 'progress'
+  | 'error'
+>;
 
 const seconds = (value: number) => `${Number.isInteger(value) ? value : value.toFixed(1)} s`;
 const tidyName = (name: string) =>
@@ -209,7 +231,7 @@ export class MarketingImageReelsService {
    * then made by a worker in one job.
    */
   async create(userId: string, input: CreateImageReelsInput): Promise<ImageReelView[]> {
-    if (!(IMAGE_REEL_MODES as readonly string[]).includes(input.mode)) {
+    if (input.mode !== 'single' && input.mode !== 'slideshow') {
       throw new BadRequestException('Choose one reel per photo or a slideshow.');
     }
     const slideshow = input.mode === 'slideshow';
@@ -223,37 +245,18 @@ export class MarketingImageReelsService {
     const keys = input.photos.map((p) => `${p.sourceType}:${p.sourceId}:${p.sourceIndex}`);
     if (new Set(keys).size !== keys.length) throw new BadRequestException('The same photo is chosen twice.');
 
-    const { secondsPerPhoto, durationSeconds } = this.timing(input, count);
-    const track = await this.ownedTrack(userId, input.audioTrackId);
-    if (track.status !== EAudioTrackStatus.Ready || !track.durationSeconds) {
-      throw new BadRequestException('This audio track is still uploading. Try again in a moment.');
-    }
-    const start = Number(input.audioStartSeconds ?? 0);
-    if (!Number.isFinite(start) || start < 0 || start > track.durationSeconds - 1) {
-      throw new BadRequestException(
-        `Start the audio between 0 and ${Math.floor(track.durationSeconds - 1)} s (the track is ${seconds(
-          track.durationSeconds,
-        )}).`,
-      );
-    }
+    const { secondsPerPhoto, durationSeconds } = slideshow
+      ? this.slideshowTiming(input.secondsPerPhoto, count)
+      : this.singleTiming(input.durationSeconds);
+    const track = await this.readyTrack(userId, input.audioTrackId);
+    const start = this.audioStart(track, input.audioStartSeconds);
     const making = slideshow ? 1 : count;
     if ((await this.reels.countActiveForUser(userId)) + making > L.maxActivePerUser) {
       throw new BadRequestException(
         `You can have ${L.maxActivePerUser} reels being made at a time. Try again once some are ready.`,
       );
     }
-    const photos: ImageReelPhoto[] = [];
-    for (const [i, photo] of input.photos.entries()) {
-      try {
-        const source = await this.publishing.resolveSource(userId, { ...photo, mediaType: 'IMAGE' });
-        photos.push({ ...photo, title: source.title, imageKey: source.assetKey });
-      } catch (err) {
-        if (err instanceof BadRequestException || err instanceof NotFoundException) {
-          throw new BadRequestException(`Photo ${i + 1}: ${err.message}`);
-        }
-        throw err;
-      }
-    }
+    const photos = await this.resolvePhotos(userId, input.photos);
 
     const batchId = randomUUID();
     const common = {
@@ -263,7 +266,7 @@ export class MarketingImageReelsService {
       audioTrackId: track.id,
       audioKey: track.key,
       audioName: track.name,
-      audioStartSeconds: Math.round(start * 10) / 10,
+      audioStartSeconds: start,
       secondsPerPhoto,
       durationSeconds,
       videoKey: null,
@@ -289,6 +292,97 @@ export class MarketingImageReelsService {
     return this.views(userId, created);
   }
 
+  /**
+   * Scheduling with music (the schedule dialog's "Add music"): each post's photo becomes a Reel, several photos one
+   * slideshow Reel, and a Reel gets the track added (its own sound kept under the music, or replaced). The Reels and
+   * the posts are created together — all of them or none — and each post goes out at its own time; one whose Reel is
+   * still being made then waits for it (MarketingPublishingService.publishDuePosts).
+   */
+  async scheduleWithMusic(userId: string, input: ScheduleWithMusicInput): Promise<MarketingScheduledPost[]> {
+    const posts = input.posts ?? [];
+    if (!posts.length) throw new BadRequestException('Choose at least one photo or reel.');
+    if (posts.length > L.singleMaxPhotos) {
+      throw new BadRequestException(`Schedule up to ${L.singleMaxPhotos} posts with music at a time.`);
+    }
+    const music = input.music;
+    if (!music?.audioTrackId) throw new BadRequestException('Choose the music to add.');
+    const track = await this.readyTrack(userId, music.audioTrackId);
+    const common: ReelCommon = {
+      userId,
+      batchId: randomUUID(),
+      audioTrackId: track.id,
+      audioKey: track.key,
+      audioName: track.name,
+      audioStartSeconds: this.audioStart(track, music.audioStartSeconds),
+      videoKey: null,
+      status: EImageReelStatus.Waiting,
+      progress: 0,
+      error: null,
+    };
+    const rows: NewReel[] = [];
+    for (const [i, post] of posts.entries()) {
+      try {
+        rows.push(await this.musicReel(userId, post.items ?? [], music, common, post.title));
+      } catch (err) {
+        if (posts.length > 1 && (err instanceof BadRequestException || err instanceof NotFoundException)) {
+          throw new BadRequestException(`Post ${i + 1}: ${err.message}`);
+        }
+        throw err;
+      }
+    }
+    if ((await this.reels.countActiveForUser(userId)) + rows.length > L.maxActivePerUser) {
+      throw new BadRequestException(
+        `You can have ${L.maxActivePerUser} reels with music being made at a time. Try again once some are posted.`,
+      );
+    }
+
+    const created = await this.reels.createMany(rows);
+    const reelRef = (reel: MarketingImageReel) => ({
+      sourceType: 'imageReel' as const,
+      sourceId: reel.id,
+      mediaType: 'REEL' as const,
+    });
+    let scheduled: MarketingScheduledPost[];
+    try {
+      scheduled =
+        created.length === 1
+          ? [
+              await this.publishing.schedule(userId, {
+                ...reelRef(created[0]),
+                scheduledAt: posts[0].scheduledAt,
+                caption: posts[0].caption ?? input.caption ?? '',
+                options: posts[0].options ?? input.options,
+              }),
+            ]
+          : await this.publishing.scheduleBatch(userId, {
+              posts: created.map((reel, i) => ({
+                ...reelRef(reel),
+                scheduledAt: posts[i].scheduledAt,
+                caption: posts[i].caption,
+                options: posts[i].options,
+              })),
+              caption: input.caption,
+              options: input.options,
+            });
+    } catch (err) {
+      for (const reel of created) await this.reels.delete(reel.id);
+      throw err;
+    }
+    try {
+      await this.render.queueImageReels(userId, created);
+    } catch (err) {
+      for (const post of scheduled) await this.posts.cancelForUser(post.id, userId).catch(() => false);
+      for (const reel of created) await this.reels.delete(reel.id);
+      throw err;
+    }
+    await this.tracks.update(track.id, { lastUsedAt: new Date() });
+    this.logger.info(
+      { userId, batchId: common.batchId, posts: scheduled.length, modes: created.map((r) => r.mode) },
+      'Posts with music scheduled',
+    );
+    return scheduled;
+  }
+
   async list(userId: string): Promise<ImageReelView[]> {
     return this.views(userId, await this.reels.listForUser(userId, LIST_LIMIT));
   }
@@ -306,7 +400,8 @@ export class MarketingImageReelsService {
       throw new BadRequestException('Its audio track was deleted. Make a new reel instead.');
     }
     for (const photo of reel.photos) {
-      if (!(await this.storage.existsAsync(photo.imageKey))) {
+      const key = reel.mode === 'video' ? photo.videoKey : photo.imageKey;
+      if (!key || !(await this.storage.existsAsync(key))) {
         throw new BadRequestException(`"${photo.title}" is no longer available. Make a new reel instead.`);
       }
     }
@@ -355,17 +450,140 @@ export class MarketingImageReelsService {
 
   // ---------------------------------------------------------------- helpers
 
-  /** Each photo's time on screen and the Reel's length, within Instagram's and our limits. */
-  private timing(input: CreateImageReelsInput, count: number): { secondsPerPhoto: number; durationSeconds: number } {
-    const round = (v: number) => Math.round(v * 10) / 10;
-    if (input.mode === 'single') {
-      const total = round(Number(input.durationSeconds));
-      if (!Number.isFinite(total) || total < L.reelMinSeconds || total > L.reelMaxSeconds) {
-        throw new BadRequestException(`Make each reel ${L.reelMinSeconds} to ${L.reelMaxSeconds} seconds long.`);
+  /**
+   * One post's Reel with music: one photo (`single`), 2+ photos (`slideshow`, photos only) or a finished Reel the
+   * track is added to (`video`, as long as that Reel).
+   */
+  private async musicReel(
+    userId: string,
+    items: ScheduleMarketingPostItemInput[],
+    music: PostMusicInput,
+    common: ReelCommon,
+    title?: string,
+  ): Promise<NewReel> {
+    if (!items.length) throw new BadRequestException('Choose a photo or reel.');
+    if (items.length > 1) {
+      if (items.some((item) => item.mediaType !== 'IMAGE')) {
+        throw new BadRequestException('A slideshow with music is made from photos only. Post reels on their own.');
       }
-      return { secondsPerPhoto: total, durationSeconds: total };
+      if (items.length > L.slideshowMaxPhotos) {
+        throw new BadRequestException(`A slideshow can have up to ${L.slideshowMaxPhotos} photos.`);
+      }
+      const keys = items.map((p) => `${p.sourceType}:${p.sourceId}:${p.sourceIndex}`);
+      if (new Set(keys).size !== keys.length) throw new BadRequestException('The same photo is chosen twice.');
+      const timing = this.slideshowTiming(music.secondsPerPhoto, items.length);
+      const photos = await this.resolvePhotos(userId, items);
+      return {
+        ...common,
+        ...timing,
+        mode: 'slideshow',
+        title: (title?.trim() || `${photos[0].title} · slideshow`).slice(0, 255),
+        photos,
+      };
     }
-    const per = round(Number(input.secondsPerPhoto));
+    const [item] = items;
+    if (item.mediaType === 'IMAGE') {
+      const [photo] = await this.resolvePhotos(userId, [item]);
+      return {
+        ...common,
+        ...this.singleTiming(music.reelSeconds),
+        mode: 'single',
+        title: photo.title,
+        photos: [photo],
+      };
+    }
+    const source = await this.publishing.resolveSource(userId, item);
+    if (source.pending) throw new BadRequestException('This reel is still being made. Add music once it is ready.');
+    if (!(await this.storage.existsAsync(source.assetKey))) {
+      throw new BadRequestException(`"${source.title}" is no longer available.`);
+    }
+    return {
+      ...common,
+      mode: 'video',
+      title: source.title.slice(0, 255),
+      photos: [
+        {
+          sourceType: item.sourceType,
+          sourceId: item.sourceId,
+          sourceIndex: item.sourceIndex ?? null,
+          title: source.title,
+          imageKey: source.thumbnailKey ?? '',
+          videoKey: source.assetKey,
+        },
+      ],
+      // The video's own length (known once it is made).
+      secondsPerPhoto: 0,
+      durationSeconds: 0,
+      keepOriginalAudio: music.keepOriginalAudio !== false,
+    };
+  }
+
+  /** Finished marketing photos (campaign scene images, photoshoot photos), checked and named "Photo N" on errors. */
+  private async resolvePhotos(
+    userId: string,
+    inputs: { sourceType: MarketingPostSourceType; sourceId: string; sourceIndex?: number }[],
+  ): Promise<ImageReelPhoto[]> {
+    const photos: ImageReelPhoto[] = [];
+    for (const [i, input] of inputs.entries()) {
+      const sourceType = input.sourceType;
+      if (sourceType !== 'campaign' && sourceType !== 'photoshoot') {
+        throw new BadRequestException(`Photo ${i + 1}: choose a campaign or photoshoot photo.`);
+      }
+      const photo = { sourceType, sourceId: input.sourceId, sourceIndex: input.sourceIndex ?? null };
+      try {
+        const source = await this.publishing.resolveSource(userId, {
+          ...photo,
+          sourceIndex: input.sourceIndex,
+          mediaType: 'IMAGE',
+        });
+        photos.push({ ...photo, title: source.title, imageKey: source.assetKey });
+      } catch (err) {
+        if (err instanceof BadRequestException || err instanceof NotFoundException) {
+          throw new BadRequestException(`Photo ${i + 1}: ${err.message}`);
+        }
+        throw err;
+      }
+    }
+    return photos;
+  }
+
+  /** A track whose upload has arrived and passed the checks. */
+  private async readyTrack(userId: string, id: string): Promise<MarketingAudioTrack> {
+    const track = await this.ownedTrack(userId, id);
+    if (track.status !== EAudioTrackStatus.Ready || !track.durationSeconds) {
+      throw new BadRequestException('This audio track is still uploading. Try again in a moment.');
+    }
+    return track;
+  }
+
+  /** Where in the track the music starts: inside it, with at least a second left. */
+  private audioStart(track: MarketingAudioTrack, value?: number): number {
+    const length = track.durationSeconds ?? 0;
+    const start = Number(value ?? 0);
+    if (!Number.isFinite(start) || start < 0 || start > length - 1) {
+      throw new BadRequestException(
+        `Start the audio between 0 and ${Math.floor(length - 1)} s (the track is ${seconds(length)}).`,
+      );
+    }
+    return Math.round(start * 10) / 10;
+  }
+
+  /** A Reel of one photo: its length, within Instagram's and our limits. */
+  private singleTiming(value?: number): { secondsPerPhoto: number; durationSeconds: number } {
+    const total = Math.round(Number(value) * 10) / 10;
+    if (!Number.isFinite(total) || total < L.reelMinSeconds || total > L.reelMaxSeconds) {
+      throw new BadRequestException(`Make each reel ${L.reelMinSeconds} to ${L.reelMaxSeconds} seconds long.`);
+    }
+    return { secondsPerPhoto: total, durationSeconds: total };
+  }
+
+  /** A slideshow: each photo's time on screen and the Reel's length. */
+  private slideshowTiming(
+    value: number | undefined,
+    count: number,
+  ): { secondsPerPhoto: number; durationSeconds: number } {
+    const round = (v: number) => Math.round(v * 10) / 10;
+    const per = round(Number(value));
     if (!Number.isFinite(per) || per < L.slideMinSeconds || per > L.slideMaxSeconds) {
       throw new BadRequestException(
         `Show each photo for ${L.slideMinSeconds} to ${L.slideMaxSeconds} seconds in a slideshow.`,
@@ -432,7 +650,13 @@ export class MarketingImageReelsService {
     return Promise.all(
       reels.map(async (reel) => {
         const photos = await Promise.all(
-          reel.photos.map(async ({ imageKey, ...photo }) => ({ ...photo, imageUrl: await this.url(imageKey) })),
+          reel.photos.map(async (photo) => ({
+            sourceType: photo.sourceType,
+            sourceId: photo.sourceId,
+            sourceIndex: photo.sourceIndex,
+            title: photo.title,
+            imageUrl: await this.url(photo.imageKey),
+          })),
         );
         const job = jobOf(reel.id);
         return {

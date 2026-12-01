@@ -282,6 +282,7 @@ export class MarketingImageReelEntity {
   @Column({ type: 'real', default: 0 }) audioStartSeconds: number;
   @Column({ type: 'real' }) secondsPerPhoto: number;
   @Column({ type: 'real' }) durationSeconds: number;
+  @Column({ type: 'boolean', default: false }) keepOriginalAudio: boolean;
   @Column({ type: 'varchar', length: 500, nullable: true }) videoKey: string | null;
   @Column({ type: 'varchar', length: 20 }) status: string;
   @Column({ type: 'smallint', default: 0 }) progress: number;

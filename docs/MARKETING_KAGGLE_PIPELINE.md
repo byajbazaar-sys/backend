@@ -13,7 +13,7 @@
 6. [The video notebook](#6-the-video-notebook)
    - [6a. The voice notebook](#6a-the-voice-notebook-voiceovers)
    - [6b. The fast video notebook](#6b-the-fast-video-notebook-fast-render)
-   - [6c. Photo reels](#6c-photo-reels-photos--uploaded-audio)
+   - [6c. Music on posts](#6c-music-on-posts-uploaded-audio--reels)
 7. [Warm workers](#7-warm-workers)
 8. [The model cache dataset](#8-the-model-cache-dataset)
    - [8a. Colab Enterprise accounts](#8a-colab-enterprise-accounts)
@@ -663,11 +663,21 @@ need no data exchange. Check the "step x/y" timestamps on the first fast runs.
 **Model cache:** TI2V-5B (10 GB) and its VAE (1.4 GB) joined the per-account dataset, so its slug changed and every
 account rebuilds its cache once.
 
-## 6c. Photo reels (photos + uploaded audio)
+## 6c. Music on posts (uploaded audio → Reels)
 
-The jeweller picks finished marketing photos (campaign scene images, photoshoot photos), uploads an audio track and
-gets Instagram Reels: **one Reel per photo** (each as long as they choose, 3–90 s) or **one slideshow** (each photo on
-screen 1–15 s, 2–20 photos, 3–90 s in all). Code: `features/image-reels`, `kaggle/utils/image-reel-worker.notebook.ts`.
+There is no separate screen: the **schedule dialog** (Publishing / "Schedule post") has an **Add music** switch. With it
+on, the jeweller picks or uploads a track and every post becomes an Instagram Reel:
+
+- **a photo** → its own Reel (3–90 s, the app offers up to 60 s) — mode `single`;
+- **several photos as "Slideshow"** (instead of a carousel) → one Reel, each photo 1–15 s, 2–20 photos, 3–90 s in all —
+  mode `slideshow`;
+- **a Reel** (a campaign scene video, an older merged film, or a Reel that already has music) → the same video with the
+  music added — mode `video`. Its picture is kept (copied when it is already H.264), it stays as long as it was (cut at
+  90 s), and **its own sound** (e.g. a voiceover) is kept with the music about 12 dB under it, or replaced
+  (`keepOriginalAudio`, default on; a Reel without sound just gets the music).
+
+Code: `features/image-reels` (service `scheduleWithMusic`), `kaggle/utils/image-reel-worker.notebook.ts`, web
+`components/marketing/MusicPanel.tsx` + `SchedulePostDialog.tsx`.
 
 **The audio track.** The file never goes through the API in a JSON body:
 
@@ -683,12 +693,24 @@ If the direct upload is blocked (no bucket CORS), the app falls back to `PUT …
 which stores the file with the same signed URL and checks it the same way. Tracks are kept for later Reels (20 per
 user); one that Reels are being made with cannot be deleted.
 
-**Making the Reels.** `POST /marketing/image-reels` checks everything first (photos finished and the user's, counts,
-lengths, the audio start inside the track), saves the Reels (`WAITING`) and queues **one `IMAGE_REEL` render job** for
-the request. It is CPU work (pipeline `cpu`): a warm worker takes it between GPU jobs without unloading its models (a
+**Scheduling with music.** `POST /marketing/instagram/posts/with-music` — `posts` (1–10, each with its `items`, its own
+`scheduledAt`, and optionally its own caption / options), the shared caption and options, and `music` (`audioTrackId`,
+`audioStartSeconds`, `reelSeconds`, `secondsPerPhoto`, `keepOriginalAudio`). Everything is checked first (media finished
+and the user's, lengths, the audio start inside the track, then the usual time / caption / Instagram checks); the Reels
+(`WAITING`) and the posts are created **together — all or none** — and **one `IMAGE_REEL` render job** is queued. If
+queueing fails, the posts are cancelled and the Reels removed.
+
+The posts are saved right away with an empty file key. When one is due, the publisher looks up its Reel: made → the
+usual Reel publish with the new video; still being made → the post moves 2 minutes later and is checked again; failed
+(or stuck for 12 hours) → the post fails and says why. The Publishing list shows "Adding music NN%" on such posts, or
+"Music failed · Try again" (`POST /marketing/image-reels/{id}/retry`) while the post is still scheduled.
+
+(`POST /marketing/image-reels` — photos only, without scheduling — still exists for API use; the app no longer calls it.)
+
+**Making the Reels.** The render job is the same for both routes. It is CPU work (pipeline `cpu`): a warm worker takes it between GPU jobs without unloading its models (a
 worker speaking for ByajBazaar AI does not take it). The notebook, per Reel:
 
-- downloads the photos and the track (signed URLs) and reads the track's length with ffmpeg;
+- downloads the photos (or the video) and the track (signed URLs) and reads their length with ffmpeg;
 - puts each photo **whole** (never cropped) on a 1080 × 1920 canvas filled with a blurred, darkened copy of itself;
 - encodes H.264 (30 fps, `-tune stillimage`) + AAC 48 kHz stereo, `+faststart`; a slideshow cross-fades (0.5 s, shorter
   for short slides; plain cuts on an ffmpeg without `xfade`);
@@ -701,10 +723,10 @@ read, audio that is gone); one failing never stops the others. The API marks a R
 storage, and removes whatever a failed one left. A job that fails or gives up fails every Reel not finished; a restarted
 job skips the finished ones. Failed Reels can be retried (`POST …/{id}/retry`).
 
-**Scheduling.** Ready Reels are a post source (`sourceType: 'imageReel'`, `mediaType: 'REEL'`) like campaign Reels, and
+**Scheduling Reels already made.** Ready Reels with music are also offered in the schedule dialog like any Reel: a post source (`sourceType: 'imageReel'`, `mediaType: 'REEL'`) like campaign Reels, and
 `POST /marketing/instagram/posts/batch` schedules several separate posts, **each at its own time** (and caption, or a shared
-one). The whole batch is checked first; if saving fails half-way the saved ones are cancelled. Publishing is the usual
-Reel flow (container → processing checks → publish, failures recorded on the post). A Reel with an open post cannot be
+one). The whole batch is checked first; if saving fails half-way the saved ones are cancelled. A post in a batch may carry its own `options`.
+Publishing is the usual Reel flow (container → processing checks → publish, failures recorded on the post). A Reel with an open post cannot be
 deleted.
 
 **Cleanup** (hourly, from the publisher cron): uploads never confirmed (after 24 h) and Reels that failed more than 14

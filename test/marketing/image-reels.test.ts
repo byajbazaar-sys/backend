@@ -16,6 +16,7 @@ import sharp from 'sharp';
 import {
   CreateAudioUploadRequestModel,
   CreateImageReelsRequestModel,
+  ScheduleWithMusicRequestModel,
 } from '../../src/marketing/application/features/image-reels/models';
 import { MarketingImageReelsService } from '../../src/marketing/application/features/image-reels/service/marketing-image-reels.service';
 import { ScheduleMarketingPostsBatchRequestModel } from '../../src/marketing/application/features/instagram/models';
@@ -699,7 +700,7 @@ describe('photo reels: the worker notebook', () => {
     for (const needle of [
       'REEL_W, REEL_H, REEL_FPS = 1080, 1920, 30',
       '"-ss", f"{start:.3f}"',
-      'repeat = audio_len - start < total_s',
+      'return start, audio_len - start < total_s', // shorter than the Reel: the track plays again
       '["-stream_loop", "-1"] if repeat else []',
       'atrim=0:{total_s:.3f}',
       'afade=t=out',
@@ -1017,7 +1018,7 @@ describe('photo reels: scheduled one by one, at their own times', () => {
   it('all or nothing: one bad post schedules none', async () => {
     const ctx = setup();
     const made = await readyReels(ctx, 2);
-    ctx.reels.rows[1].status = EImageReelStatus.Rendering;
+    ctx.reels.rows[1].status = EImageReelStatus.Failed;
     const post = (reel: { id: string }, at: string) => ({
       sourceType: 'imageReel' as const,
       sourceId: reel.id,
@@ -1026,7 +1027,7 @@ describe('photo reels: scheduled one by one, at their own times', () => {
     });
     await assert.rejects(
       ctx.publishing.scheduleBatch(USER, { caption: '', posts: [post(made[0], future(1)), post(made[1], future(2))] }),
-      /Post 2: This reel is not ready to publish/,
+      /Post 2: This reel could not be made/,
     );
     await assert.rejects(
       ctx.publishing.scheduleBatch(USER, { caption: '', posts: [post(made[0], future(1)), post(made[0], future(2))] }),
@@ -1103,7 +1104,7 @@ describe('photo reels: scheduled one by one, at their own times', () => {
     }
     ctx.posts.rows[1].status = 'CANCELLED'; // published one at a time below
     let result = await ctx.publishing.publishDuePosts();
-    assert.deepEqual(result, { claimed: 1, published: 1, failed: 0 });
+    assert.deepEqual(result, { claimed: 1, published: 1, failed: 0, waiting: 0 });
     assert.deepEqual(ctx.published[0], {
       mediaType: 'REEL',
       items: [{ mediaType: 'REEL', url: `https://files.test/${ctx.reels.rows[0].videoKey}` }],
@@ -1116,7 +1117,7 @@ describe('photo reels: scheduled one by one, at their own times', () => {
     ctx.posts.rows[1].status = 'SCHEDULED';
     ctx.instagram.failWith = 'Instagram could not process the video (status ERROR)';
     result = await ctx.publishing.publishDuePosts();
-    assert.deepEqual(result, { claimed: 1, published: 0, failed: 1 });
+    assert.deepEqual(result, { claimed: 1, published: 0, failed: 1, waiting: 0 });
     assert.equal(ctx.posts.rows[1].status, 'FAILED');
     assert.match(ctx.posts.rows[1].error ?? '', /could not process the video/);
   });
@@ -1212,11 +1213,310 @@ describe('existing scheduling is unchanged', () => {
       caption: 'Photo',
       scheduledAt: future(1),
     });
-    assert.deepEqual(await ctx.publishing.publishDuePosts(), { claimed: 1, published: 1, failed: 0 });
+    assert.deepEqual(await ctx.publishing.publishDuePosts(), { claimed: 1, published: 1, failed: 0, waiting: 0 });
     const [item] = ctx.published[0].items;
     assert.equal(item.mediaType, 'IMAGE');
     const temp = decodeURIComponent(item.url.replace('https://files.test/', ''));
     assert.match(temp, /^instagram\/.+\/scheduled-.+-0\.jpg$/);
     assert.ok(ctx.storage.removed.includes(temp));
+  });
+});
+
+// ---------------------------------------------------------------- scheduling with music
+
+const sceneReel = (sourceIndex: number) => ({
+  sourceType: 'campaign' as const,
+  sourceId: CAMPAIGN,
+  sourceIndex,
+  mediaType: 'REEL' as const,
+});
+const asImage = (p: { sourceType: 'campaign' | 'photoshoot'; sourceId: string; sourceIndex: number }) => ({
+  ...p,
+  mediaType: 'IMAGE' as const,
+});
+
+describe('scheduling with music: photos and reels in the schedule dialog', () => {
+  it('a photo, a slideshow and a reel each become a Reel with the track; posts are scheduled at their own times', async () => {
+    const ctx = setup();
+    const track = await readyTrack(ctx, 40);
+    const times = [future(24), future(48), future(72)];
+    const posts = await ctx.service.scheduleWithMusic(USER, {
+      caption: 'Shared #gold',
+      options: { shareToFeed: true },
+      music: { audioTrackId: track.id, audioStartSeconds: 5, reelSeconds: 8, secondsPerPhoto: 3 },
+      posts: [
+        { items: [asImage(shotPhoto(0))], scheduledAt: times[0] },
+        { items: [asImage(scenePhoto(0)), asImage(shotPhoto(1))], scheduledAt: times[1], title: 'Wedding set' },
+        { items: [sceneReel(2)], scheduledAt: times[2], caption: 'Own caption', options: { firstComment: '#own' } },
+      ],
+    });
+
+    // One render for all three; each post a REEL of its own Reel, waiting for the video.
+    assert.equal(ctx.queued.length, 1);
+    const reels = ctx.queued[0].reels;
+    assert.deepEqual(
+      reels.map((r) => [r.mode, r.durationSeconds, r.secondsPerPhoto, r.audioStartSeconds]),
+      [
+        ['single', 8, 8, 5],
+        ['slideshow', 6, 3, 5],
+        ['video', 0, 0, 5],
+      ],
+    );
+    assert.equal(reels[1].title, 'Wedding set');
+    assert.equal(reels[2].keepOriginalAudio, true);
+    assert.deepEqual(reels[2].photos[0], {
+      sourceType: 'campaign',
+      sourceId: CAMPAIGN,
+      sourceIndex: 2,
+      title: 'Gold ring · Video 3',
+      imageKey: `campaigns/${USER}/${CAMPAIGN}/scene-2.jpg`,
+      videoKey: `campaigns/${USER}/${CAMPAIGN}/scene-2.mp4`,
+    });
+    assert.ok(new Set(reels.map((r) => r.batchId)).size === 1);
+    assert.deepEqual(
+      posts.map((p) => [p.mediaType, p.sourceType, p.sourceId, p.assetKey, p.scheduledAt.toISOString(), p.caption]),
+      [
+        ['REEL', 'imageReel', reels[0].id, '', times[0], 'Shared #gold'],
+        ['REEL', 'imageReel', reels[1].id, '', times[1], 'Shared #gold'],
+        ['REEL', 'imageReel', reels[2].id, '', times[2], 'Own caption'],
+      ],
+    );
+    // Shared options (shareToFeed: true is Instagram's default, so nothing is stored), or the post's own.
+    assert.deepEqual(
+      posts.map((p) => p.options),
+      [null, null, { firstComment: '#own' }],
+    );
+    assert.ok(ctx.tracks.rows[0].lastUsedAt);
+  });
+
+  it('one post: the time and caption checks still apply, and a bad request leaves nothing behind', async () => {
+    const ctx = setup();
+    const track = await readyTrack(ctx);
+    const music = { audioTrackId: track.id, reelSeconds: 10 };
+    await assert.rejects(
+      ctx.service.scheduleWithMusic(USER, {
+        music,
+        posts: [{ items: [asImage(shotPhoto(0))], scheduledAt: new Date(Date.now() - 1000).toISOString() }],
+      }),
+      /Choose a time in the future/,
+    );
+    await assert.rejects(
+      ctx.service.scheduleWithMusic(USER, {
+        music,
+        posts: [
+          { items: [asImage(shotPhoto(0))], scheduledAt: future(1) },
+          { items: [asImage(scenePhoto(0)), sceneReel(1)], scheduledAt: future(2) },
+        ],
+      }),
+      /Post 2: A slideshow with music is made from photos only/,
+    );
+    await assert.rejects(
+      ctx.service.scheduleWithMusic(USER, {
+        music: { ...music, reelSeconds: 200 },
+        posts: [{ items: [asImage(shotPhoto(0))], scheduledAt: future(1) }],
+      }),
+      /3 to 90 seconds/,
+    );
+    await assert.rejects(
+      ctx.service.scheduleWithMusic(USER, {
+        music: { ...music, audioStartSeconds: 29.5 },
+        posts: [{ items: [asImage(shotPhoto(0))], scheduledAt: future(1) }],
+      }),
+      /Start the audio between 0 and 29 s/,
+    );
+    await assert.rejects(
+      ctx.service.scheduleWithMusic(OTHER, { music, posts: [{ items: [sceneReel(0)], scheduledAt: future(1) }] }),
+      NotFoundException,
+    );
+    const disconnected = setup({ connected: false });
+    const theirs = await readyTrack(disconnected);
+    await assert.rejects(
+      disconnected.service.scheduleWithMusic(USER, {
+        music: { audioTrackId: theirs.id, reelSeconds: 10 },
+        posts: [{ items: [asImage(shotPhoto(0))], scheduledAt: future(1) }],
+      }),
+      /Connect your Instagram account/,
+    );
+    for (const c of [ctx, disconnected]) {
+      assert.equal(c.reels.rows.length, 0);
+      assert.equal(c.posts.rows.length, 0);
+      assert.equal(c.queued.length, 0);
+    }
+  });
+
+  it('if the render cannot be queued, the posts are cancelled and the Reels removed', async () => {
+    const ctx = setup();
+    const track = await readyTrack(ctx);
+    ctx.render.failQueue = true;
+    await assert.rejects(
+      ctx.service.scheduleWithMusic(USER, {
+        music: { audioTrackId: track.id, reelSeconds: 10 },
+        posts: [
+          { items: [asImage(shotPhoto(0))], scheduledAt: future(1) },
+          { items: [sceneReel(0)], scheduledAt: future(2) },
+        ],
+      }),
+      /queue down/,
+    );
+    assert.equal(ctx.reels.rows.length, 0);
+    assert.deepEqual(
+      ctx.posts.rows.map((p) => p.status),
+      ['CANCELLED', 'CANCELLED'],
+    );
+  });
+
+  it('a Reel with music can itself get new music, but not while it is still being made', async () => {
+    const ctx = setup();
+    const [made] = await readyReels(ctx, 1);
+    const ref = { sourceType: 'imageReel' as const, sourceId: made.id, mediaType: 'REEL' as const };
+    const music = { audioTrackId: ctx.tracks.rows[0].id, keepOriginalAudio: false };
+    await ctx.service.scheduleWithMusic(USER, { music, posts: [{ items: [ref], scheduledAt: future(1) }] });
+    const added = ctx.queued.at(-1)!.reels[0];
+    assert.equal(added.mode, 'video');
+    assert.equal(added.keepOriginalAudio, false);
+    assert.equal(added.photos[0].videoKey, ctx.reels.rows[0].videoKey);
+
+    ctx.reels.rows[0].status = EImageReelStatus.Rendering;
+    await assert.rejects(
+      ctx.service.scheduleWithMusic(USER, { music, posts: [{ items: [ref], scheduledAt: future(1) }] }),
+      /still being made/,
+    );
+  });
+
+  it('request validation', async () => {
+    const check = async (body: object) =>
+      (await validate(plainToInstance(ScheduleWithMusicRequestModel, body))).map((e) => e.property);
+    const post = { items: [asImage(shotPhoto(0))], scheduledAt: future(1) };
+    const music = { audioTrackId: USER };
+    assert.deepEqual(await check({ music, posts: [post] }), []);
+    assert.deepEqual(await check({ posts: [post] }), ['music']);
+    assert.deepEqual(await check({ music, posts: [] }), ['posts']);
+    assert.deepEqual(await check({ music: { ...music, secondsPerPhoto: 30 }, posts: [post] }), ['music']);
+    assert.deepEqual(await check({ music, posts: [{ ...post, items: [] }] }), ['posts']);
+  });
+});
+
+describe('scheduling with music: publishing waits for the Reel', () => {
+  async function scheduledWithMusic(ctx: Ctx) {
+    const track = await readyTrack(ctx);
+    const [post] = await ctx.service.scheduleWithMusic(USER, {
+      caption: 'Now with music',
+      music: { audioTrackId: track.id, reelSeconds: 6 },
+      posts: [{ items: [asImage(shotPhoto(0))], scheduledAt: future(1) }],
+    });
+    return { post, reel: ctx.reels.rows[0] };
+  }
+
+  it('still being made at its time: the post waits a couple of minutes and is checked again', async () => {
+    const ctx = setup();
+    const { post } = await scheduledWithMusic(ctx);
+    const before = Date.now();
+    assert.deepEqual(await ctx.publishing.publishDuePosts(), { claimed: 1, published: 0, failed: 0, waiting: 1 });
+    const row = ctx.posts.rows.find((p) => p.id === post.id)!;
+    assert.equal(row.status, 'SCHEDULED');
+    assert.ok(row.scheduledAt.getTime() >= before + 110_000 && row.scheduledAt.getTime() <= Date.now() + 130_000);
+    assert.equal(ctx.published.length, 0);
+  });
+
+  it('made by then: published as a Reel with the new video', async () => {
+    const ctx = setup();
+    const { post, reel } = await scheduledWithMusic(ctx);
+    reel.status = EImageReelStatus.Ready;
+    reel.videoKey = `image-reels/${USER}/${reel.id}/reel-1.mp4`;
+    ctx.storage.files.set(reel.videoKey, Buffer.from('mp4'));
+    assert.deepEqual(await ctx.publishing.publishDuePosts(), { claimed: 1, published: 1, failed: 0, waiting: 0 });
+    assert.deepEqual(ctx.published[0].items, [{ mediaType: 'REEL', url: `https://files.test/${reel.videoKey}` }]);
+    assert.equal(ctx.posts.rows.find((p) => p.id === post.id)!.status, 'PUBLISHED');
+  });
+
+  it('could not be made, or stuck for half a day: the post fails and says why', async () => {
+    const ctx = setup();
+    const { post, reel } = await scheduledWithMusic(ctx);
+    reel.status = EImageReelStatus.Failed;
+    reel.error = 'One of the photos could not be read';
+    assert.deepEqual(await ctx.publishing.publishDuePosts(), { claimed: 1, published: 0, failed: 1, waiting: 0 });
+    const row = ctx.posts.rows.find((p) => p.id === post.id)!;
+    assert.equal(row.status, 'FAILED');
+    assert.match(row.error ?? '', /could not be made: One of the photos could not be read/);
+
+    const stuck = setup();
+    const waiting = await scheduledWithMusic(stuck);
+    waiting.reel.createdAt = new Date(Date.now() - 13 * 3_600_000);
+    assert.deepEqual(await stuck.publishing.publishDuePosts(), { claimed: 1, published: 0, failed: 1, waiting: 0 });
+    assert.match(stuck.posts.rows[0].error ?? '', /took too long/);
+  });
+
+  it('a Reel scheduled with music cannot be deleted while its post is open', async () => {
+    const ctx = setup();
+    const { reel } = await scheduledWithMusic(ctx);
+    reel.status = EImageReelStatus.Ready;
+    reel.videoKey = 'image-reels/x.mp4';
+    await assert.rejects(ctx.service.remove(USER, reel.id), /scheduled on Instagram/);
+  });
+});
+
+describe('music added to a Reel: the render job', () => {
+  it('the worker gets the video, keep-its-sound flag, and stores the real length when done', async () => {
+    const ctx = setup();
+    const track = await readyTrack(ctx);
+    ctx.render.queueImageReels = () => Promise.resolve({ id: 'x' });
+    await ctx.service.scheduleWithMusic(USER, {
+      music: { audioTrackId: track.id },
+      posts: [{ items: [sceneReel(1)], scheduledAt: future(1) }],
+    });
+    const { svc } = renderService(ctx);
+    const job = await svc.queueImageReels(USER, ctx.reels.rows as never);
+    const spec = await (
+      svc as unknown as { imageReelNotebookJob(j: RenderJob): Promise<ImageReelNotebookJob> }
+    ).imageReelNotebookJob(job);
+    assert.equal(spec.reels[0].mode, 'video');
+    assert.deepEqual(spec.reels[0].photoUrls, []);
+    assert.equal(spec.reels[0].videoUrl, `https://files.test/campaigns/${USER}/${CAMPAIGN}/scene-1.mp4`);
+    assert.equal(spec.reels[0].keepOriginalAudio, true);
+
+    await ctx.jobs.update(job.id, { status: ERenderJobStatus.Running });
+    const [planned] = job.payload.imageReel!.reels;
+    ctx.storage.files.set(planned.outputKey, Buffer.from('mp4'));
+    await svc.handleWorkerEvent({
+      jobId: job.id,
+      token: signMarketingWorkerToken(job.id),
+      stage: 'reelDone',
+      reelId: planned.reelId,
+      durationSeconds: 6.04,
+      progress: 100,
+    } as never);
+    assert.equal(ctx.reels.rows[0].status, EImageReelStatus.Ready);
+    assert.equal(ctx.reels.rows[0].durationSeconds, 6.04);
+  });
+
+  it('a Reel whose video is gone fails on its own', async () => {
+    const ctx = setup();
+    const track = await readyTrack(ctx);
+    ctx.render.queueImageReels = () => Promise.resolve({ id: 'x' });
+    await ctx.service.scheduleWithMusic(USER, {
+      music: { audioTrackId: track.id },
+      posts: [{ items: [sceneReel(1)], scheduledAt: future(1) }],
+    });
+    ctx.storage.files.delete(`campaigns/${USER}/${CAMPAIGN}/scene-1.mp4`);
+    const { svc } = renderService(ctx);
+    const job = await svc.queueImageReels(USER, ctx.reels.rows as never);
+    await assert.rejects(
+      (svc as unknown as { imageReelNotebookJob(j: RenderJob): Promise<unknown> }).imageReelNotebookJob(job),
+      /None of the reels/,
+    );
+    assert.match(ctx.reels.rows[0].error ?? '', /The video is no longer available/);
+  });
+
+  it('the notebook keeps the picture, mixes the Reel’s own sound under the music, or replaces it', () => {
+    for (const needle of [
+      'if spec.get("mode") == "video"',
+      'total_s = min(video_len, VIDEO_MAX_S)',
+      'keep = bool(spec.get("keepOriginalAudio")) and video_sound',
+      'amerge=inputs=2,pan=stereo|c0=0.9*c0+c2|c1=0.9*c1+c3[a]',
+      'picture = ["-map", "0:v:0", "-c:v", "copy"]',
+      'raise ReelError("The video is shorter than 3 seconds")',
+    ]) {
+      assert.ok(CELL_IMAGE_REELS.includes(needle), needle);
+    }
   });
 });

@@ -17,7 +17,12 @@ export interface ScheduleMarketingPostInput extends ScheduleMarketingPostItemInp
 
 /** Several separate posts, each at its own time (and with its own caption, or the shared one). */
 export interface ScheduleMarketingPostsBatchInput {
-  posts: (ScheduleMarketingPostItemInput & { scheduledAt: string; caption?: string })[];
+  /** `options` on a post replaces the shared ones for that post (e.g. its own first comment). */
+  posts: (ScheduleMarketingPostItemInput & {
+    scheduledAt: string;
+    caption?: string;
+    options?: InstagramPostOptions;
+  })[];
   /** Used by posts without their own caption. */
   caption?: string;
   options?: InstagramPostOptions;

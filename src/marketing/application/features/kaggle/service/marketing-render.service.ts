@@ -2107,13 +2107,20 @@ export class MarketingRenderService {
     for (const { reelId, outputKey } of planned) {
       const reel = rows.get(reelId);
       if (!reel || (reel.status !== EImageReelStatus.Waiting && reel.status !== EImageReelStatus.Rendering)) continue;
-      const photoUrls = await Promise.all(reel.photos.map((p) => this.storage.getUrlAsync(p.imageKey)));
+      const video = reel.mode === 'video';
+      const videoKey = video ? reel.photos[0]?.videoKey : undefined;
+      const videoUrl = videoKey ? await this.storage.getUrlAsync(videoKey) : undefined;
+      const photoUrls = video ? [] : await Promise.all(reel.photos.map((p) => this.storage.getUrlAsync(p.imageKey)));
       const audioUrl = await this.storage.getUrlAsync(reel.audioKey);
-      if (photoUrls.some((url) => !url) || !audioUrl) {
+      if (photoUrls.some((url) => !url) || (video && !videoUrl) || !audioUrl) {
         await this.imageReelFailed(
           job,
           reelId,
-          !audioUrl ? 'The audio track is no longer available' : 'A photo in this reel is no longer available',
+          !audioUrl
+            ? 'The audio track is no longer available'
+            : video
+              ? 'The video is no longer available'
+              : 'A photo in this reel is no longer available',
         );
         continue;
       }
@@ -2122,6 +2129,7 @@ export class MarketingRenderService {
         title: reel.title,
         mode: reel.mode,
         photoUrls,
+        ...(video ? { videoUrl, keepOriginalAudio: reel.keepOriginalAudio === true } : {}),
         audioUrl,
         audioStartSeconds: reel.audioStartSeconds,
         secondsPerPhoto: reel.secondsPerPhoto,
@@ -2334,7 +2342,9 @@ export class MarketingRenderService {
       await this.scheduler.schedule({ step: 'dispatch' });
       return true;
     }
-    if (event.stage === 'reelDone' && event.reelId) await this.imageReelDone(job, event.reelId);
+    if (event.stage === 'reelDone' && event.reelId) {
+      await this.imageReelDone(job, event.reelId, event.durationSeconds);
+    }
     if (event.stage === 'reelFailed' && event.reelId) {
       await this.imageReelFailed(job, event.reelId, event.message || 'This reel could not be made');
     }
@@ -2362,7 +2372,7 @@ export class MarketingRenderService {
   }
 
   /** A Reel's MP4 arrived: checked in storage, then the Reel is ready (an earlier video of it is replaced). */
-  private async imageReelDone(job: RenderJob, reelId: string): Promise<void> {
+  private async imageReelDone(job: RenderJob, reelId: string, durationSeconds?: number): Promise<void> {
     const planned = job.payload.imageReel?.reels.find((r) => r.reelId === reelId);
     const reel = planned ? await this.imageReels.findById(reelId) : null;
     if (!planned || !reel) return;
@@ -2371,11 +2381,16 @@ export class MarketingRenderService {
       return;
     }
     if (reel.videoKey && reel.videoKey !== planned.outputKey) await this.removeQuietly(reel.videoKey);
+    // A Reel with music added is as long as its video: known only now.
+    const measured = Number(durationSeconds);
     await this.imageReels.update(reelId, {
       status: EImageReelStatus.Ready,
       videoKey: planned.outputKey,
       progress: 100,
       error: null,
+      ...(reel.mode === 'video' && Number.isFinite(measured) && measured > 0
+        ? { durationSeconds: Math.round(measured * 100) / 100 }
+        : {}),
     });
     if (job.userId) await this.events.imageReels(job.userId, [reelId], true);
   }
