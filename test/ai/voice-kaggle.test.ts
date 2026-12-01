@@ -21,6 +21,10 @@ import {
   workersNeeded,
 } from '../../src/marketing/application/features/kaggle/utils';
 import { CHATTERBOX_ALIGNMENT_PY } from '../../src/marketing/application/features/kaggle/utils/chatterbox-alignment.notebook';
+import {
+  CHATTERBOX_NODE,
+  voiceEngineSource,
+} from '../../src/marketing/application/features/kaggle/utils/voice-worker.notebook';
 
 process.env.AI_VOICE_GATEWAY_URL = 'wss://voice.test';
 process.env.AI_VOICE_TICKET_SECRET = 's'.repeat(48);
@@ -365,5 +369,44 @@ describe('ChatterBox alignment stop (bb_inference.py, written into the node on t
     });
     if (run.error) return; // no Python on this machine
     assert.equal(run.status, 0, run.stderr);
+  });
+});
+
+describe('warm worker boot: the voice engine first when it is wanted', () => {
+  const build = (voiceFirst: boolean) =>
+    (
+      buildWorkerSessionNotebook({
+        jobId: 'j1',
+        token: 't',
+        apiBaseUrl: 'https://api.test',
+        sessionSeconds: 3600,
+        aiVoice: { url: 'wss://voice.test/v1/tts-workers', token: 'v1.a.b' },
+        ...(voiceFirst ? { voiceFirst: true } : {}),
+      }) as { cells: { cell_type: string; source: string }[] }
+    ).cells
+      .map((c) => c.source)
+      .join('\n');
+
+  it('installs the voice node at boot (the engine then only starts), in the engine’s own repo', () => {
+    const code = build(true);
+    assert.match(code, /def boot_voice_packages\(\)/);
+    assert.match(code, /\(comfy, voice, image\) if VOICE_FIRST else \(image, comfy, voice\)/);
+    assert.match(
+      voiceEngineSource(),
+      /boot_wait\("voice_packages", "Installing the voice engine", 4\)\s+if not os\.path\.isdir\(NODE_DIR\):\s+subprocess\.run\(\["git", "clone"[^\n]*\n\s+if not WORKER\.get\("voice_installed"\):/,
+      'the engine waits for the boot before it clones or installs anything',
+    );
+    assert.ok(voiceEngineSource().includes(`NODE_REPO = "${CHATTERBOX_NODE.repo}"`), 'same repo as the engine');
+    assert.ok(voiceEngineSource().includes(`custom_nodes/${CHATTERBOX_NODE.dir}"`), 'same folder as the engine');
+    assert.match(code, /voiceFirst\\?":true/);
+    assert.doesNotMatch(build(false), /voiceFirst\\?":true/);
+  });
+
+  it('keeps the engine loaded in the always-ready hours and reports where a cold start goes', () => {
+    const code = build(false);
+    assert.match(code, /wanted = ai_voice_hot\(\) or AI\.get\("keep_until", 0\) > time\.time\(\)/);
+    assert.match(code, /if answer\.get\("aiVoiceKeepSeconds"\) and WORKER\.get\("ai_voice"\):/);
+    assert.match(code, /AI\["diag"\]\["readySeconds"\] = /);
+    assert.match(code, /"boot": dict\(WORKER\.get\("boot_times"\) or \{\}\)/);
   });
 });

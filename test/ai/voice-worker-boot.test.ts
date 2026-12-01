@@ -20,6 +20,8 @@ import {
   signMarketingWorkerToken,
   WORKER_NOTEBOOK_VERSION,
   STARTING_MAX_MS,
+  inReadyWindow,
+  READY_HANDOVER_SECONDS,
 } from '../../src/marketing/application/features/kaggle/utils';
 import { ERenderJobKind, ERenderJobStatus, EKaggleAccountStatus } from '../../src/marketing/application/shared';
 
@@ -123,6 +125,13 @@ function harness(kaggleStates: Record<string, 'queued' | 'running' | 'error' | '
     modelsDataset: null,
   }));
   const pushes: string[] = [];
+  /** The notebooks pushed (their session cell carries the job JSON). */
+  const notebooks: { cells: { source: string }[] }[] = [];
+  const kaggleSettings = {
+    warmIdleMinutes: 30,
+    autoRecover: true,
+    alwaysReady: { enabled: false, from: '10:00', to: '21:00' },
+  };
   /** Set to make every notebook push fail with this Kaggle message. */
   const pushError = { message: '' };
   const scheduled: { message: Record<string, unknown>; options?: Record<string, unknown> }[] = [];
@@ -178,7 +187,8 @@ function harness(kaggleStates: Record<string, 'queued' | 'running' | 'error' | '
   };
   const pool = {
     workers: async () => accounts.map((a) => ({ id: a.username, concurrency: 2, provider: 'kaggle' })),
-    pushNotebook: async (workerId: string, kernel: { name: string }) => {
+    pushNotebook: async (workerId: string, kernel: { name: string }, notebook?: { cells: { source: string }[] }) => {
+      if (notebook) notebooks.push(notebook);
       if (pushError.message) throw new Error(pushError.message);
       pushes.push(workerId);
       return { ref: `${workerId}/${kernel.name}`, url: '' };
@@ -218,7 +228,7 @@ function harness(kaggleStates: Record<string, 'queued' | 'running' | 'error' | '
     scheduler as never,
     none,
     none,
-    { kaggle: async () => ({ warmIdleMinutes: 30, autoRecover: true }) } as never,
+    { kaggle: async () => kaggleSettings } as never,
     activity as never,
     none,
     logger as never,
@@ -229,7 +239,7 @@ function harness(kaggleStates: Record<string, 'queued' | 'running' | 'error' | '
     job.startedAt = new Date(Date.now() - minutes * MIN);
     job.updatedAt = new Date(Date.now() - minutes * MIN);
   };
-  return { service, jobs, accounts, pushes, pushError, scheduled, logs, age };
+  return { service, jobs, accounts, pushes, pushError, scheduled, logs, age, notebooks, kaggleSettings };
 }
 
 describe('the warm worker boot watch', () => {
@@ -354,6 +364,8 @@ describe('workers on an older notebook', () => {
           t3: '98 tokens, stopped at the end of the text',
           x: 1,
         },
+        readySeconds: 212.4,
+        boot: { comfy_requirements: 40, voice_packages: 95.4, voice: 20, unknown: 3, analyst: -1 },
       },
     });
     assert.equal((answer as { stop?: boolean }).stop, undefined);
@@ -375,6 +387,8 @@ describe('workers on an older notebook', () => {
         totalSeconds: 9.9,
         t3: '98 tokens, stopped at the end of the text',
       },
+      readySeconds: 212.4,
+      boot: { comfy_requirements: 40, voice_packages: 95, voice: 20 },
     });
   });
 
@@ -416,6 +430,8 @@ describe('workers on an older notebook', () => {
       failed: 1,
       error: 'e'.repeat(300),
       lastReply: null,
+      readySeconds: null,
+      boot: null,
     });
   });
 });
@@ -476,5 +492,85 @@ describe('accounts stuck "setting up"', () => {
     fresh.accounts[2].setupAttemptAt = new Date();
     await fresh.service.warmForAssistant();
     assert.equal(dispatches(fresh).length, 0, 'a setup that just started is left alone');
+  });
+});
+
+describe('always ready (a warm worker kept up during set hours, so nothing waits for a boot)', () => {
+  /** A UTC time that is hh:mm in India (UTC+5:30). */
+  const ist = (hh: number, mm = 0) => new Date(Date.UTC(2026, 11, 1, hh, mm) - 330 * MIN);
+  const window = (from: string, to: string, enabled = true) => ({ enabled, from, to });
+
+  it('the window is India time; it can run past midnight; from = to is all day; off or malformed = never', () => {
+    assert.equal(inReadyWindow(window('10:00', '21:00'), ist(10, 0)), true);
+    assert.equal(inReadyWindow(window('10:00', '21:00'), ist(20, 59)), true);
+    assert.equal(inReadyWindow(window('10:00', '21:00'), ist(21, 0)), false);
+    assert.equal(inReadyWindow(window('10:00', '21:00'), ist(9, 59)), false);
+    assert.equal(inReadyWindow(window('22:00', '02:00'), ist(23, 30)), true);
+    assert.equal(inReadyWindow(window('22:00', '02:00'), ist(1, 59)), true);
+    assert.equal(inReadyWindow(window('22:00', '02:00'), ist(12, 0)), false);
+    assert.equal(inReadyWindow(window('00:00', '00:00'), ist(4, 0)), true);
+    assert.equal(inReadyWindow(window('10:00', '21:00', false), ist(12, 0)), false);
+    assert.equal(inReadyWindow(window('25:00', '21:00'), ist(12, 0)), false);
+    assert.equal(inReadyWindow(undefined, ist(12, 0)), false);
+  });
+
+  it('outside the window (or turned off) nothing starts', async () => {
+    const h = harness();
+    assert.equal(await h.service.keepReady(ist(12)), 'off', 'off by default');
+    h.kaggleSettings.alwaysReady = window('10:00', '21:00');
+    assert.equal(await h.service.keepReady(ist(22)), 'off');
+    assert.equal(h.pushes.length, 0);
+  });
+
+  it('in the window: one worker starts, booting its voice engine first; while it boots or runs, no second one', async () => {
+    const h = harness();
+    h.kaggleSettings.alwaysReady = window('10:00', '21:00');
+    assert.equal(await h.service.keepReady(ist(12)), 'starting');
+    assert.equal(h.pushes.length, 1);
+    const session = h.notebooks[0].cells.map((c) => c.source).join('\n');
+    assert.match(session, /voiceFirst\\?":true/, 'the boot installs and copies the voice engine first');
+    const [worker] = [...h.jobs.values()];
+    assert.equal(worker.payload.session.forAssistant, null);
+    assert.equal(await h.service.keepReady(ist(12, 1)), 'ready', 'booting counts');
+    worker.status = ERenderJobStatus.Running;
+    (worker.payload.session as { remainingSeconds?: number }).remainingSeconds = 5 * 3600;
+    assert.equal(await h.service.keepReady(ist(15)), 'ready');
+    assert.equal(h.pushes.length, 1);
+    assert.ok(h.logs.includes('Warm GPU worker started for always ready'));
+  });
+
+  it('before Kaggle ends the session (12 h), the replacement boots while the old one still works', async () => {
+    const h = harness();
+    h.kaggleSettings.alwaysReady = window('10:00', '21:00');
+    await h.service.keepReady(ist(10));
+    const [old] = [...h.jobs.values()];
+    old.status = ERenderJobStatus.Running;
+    (old.payload.session as { remainingSeconds?: number }).remainingSeconds = READY_HANDOVER_SECONDS - 60;
+    assert.equal(await h.service.keepReady(ist(20)), 'starting');
+    assert.equal(h.pushes.length, 2);
+    assert.equal(h.jobs.get(old.id)!.status, ERenderJobStatus.Running, 'the old one is not stopped for it');
+  });
+
+  it('the kept worker is not sent home for idling, and keeps its voice engine loaded; outside the window it is', async () => {
+    const h = harness();
+    h.kaggleSettings.alwaysReady = window('00:00', '00:00'); // all day
+    await h.service.keepReady();
+    const [worker] = [...h.jobs.values()];
+    worker.status = ERenderJobStatus.Running;
+    Object.assign(worker.payload.session, {
+      state: 'idle',
+      idleSince: new Date(Date.now() - 3 * 60 * MIN).toISOString(),
+    });
+    const poll = () =>
+      h.service.nextForSession({
+        sessionId: worker.id,
+        token: signMarketingWorkerToken(worker.id),
+        remainingSeconds: 40_000,
+      } as never) as Promise<{ stop?: boolean; aiVoiceKeepSeconds?: number }>;
+    const kept = await poll();
+    assert.equal(kept.stop, undefined, 'idle 3 h, still up');
+    assert.equal(kept.aiVoiceKeepSeconds, 600);
+    h.kaggleSettings.alwaysReady = window('00:00', '00:00', false);
+    assert.equal((await poll()).stop, true, 'the usual idle rule again');
   });
 });

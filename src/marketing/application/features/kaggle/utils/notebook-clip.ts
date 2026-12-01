@@ -1,3 +1,5 @@
+import { ReelMotionWorkerSpec } from '../../../shared';
+
 export interface NotebookClip {
   key: string;
   imageUrl: string;
@@ -7,4 +9,6 @@ export interface NotebookClip {
   negative: string;
   seed: number;
   uploadUrl: string;
+  /** The jeweller's camera move (absent = read from the prompt — the default moves). */
+  motion?: ReelMotionWorkerSpec;
 }

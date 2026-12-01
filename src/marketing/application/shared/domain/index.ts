@@ -27,3 +27,4 @@ export * from './render-job';
 export * from './worker-session-payload';
 export * from './voiceover-settings';
 export * from './voiceover';
+export * from './reel-motion';

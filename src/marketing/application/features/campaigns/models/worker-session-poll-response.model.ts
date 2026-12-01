@@ -7,6 +7,8 @@ export class WorkerSessionPollResponseModel {
   @ApiPropertyOptional() pollSeconds?: number;
   @ApiPropertyOptional({ description: 'The backend knows the idle session’s WebSocket (false: register it again)' })
   listening?: boolean;
+  @ApiPropertyOptional({ description: 'Always-ready hours: keep the voice engine loaded this many seconds' })
+  aiVoiceKeepSeconds?: number;
   @ApiPropertyOptional({
     description:
       'Self-repair: kind (models | engine | packages), reason and the pipeline that failed; repair, then poll',

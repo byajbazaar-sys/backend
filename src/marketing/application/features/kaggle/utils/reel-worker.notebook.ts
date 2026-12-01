@@ -872,9 +872,10 @@ def ease(t):
     return t * t * (3 - 2 * t)
 
 
-def keyframe_rects(size, move, focus, with_model, reverse=False):
+def keyframe_rects(size, move, focus, with_model, reverse=False, amount=1.0):
     """Start and end crop rectangles (x1, y1, x2, y2) of the still, same 9:16 shape: push-in = full frame to a 1.15x
-    crop on the piece; dolly = a sideways slide; tilt = top to bottom; crane = high and wide to low and close."""
+    crop on the piece; dolly = a sideways slide; tilt = top to bottom; crane = high and wide to low and close.
+    amount scales the distance for a jeweller's own motion (subtle 0.6, strong 1.35); 1 = exactly these defaults."""
     W, H = size
     fx, fy = focus or (W / 2, H / 2)
 
@@ -885,12 +886,18 @@ def keyframe_rects(size, move, focus, with_model, reverse=False):
         return (x, y, x + w, y + h)
 
     zoom = 1.08 if with_model else 1.15
+    k = float(amount or 1.0)
+    side_zoom, step, rise = 1.12, 0.05, 0.04
+    if k != 1.0:
+        zoom = 1 + (zoom - 1) * k
+        step, rise = step * k, rise * k
+        side_zoom = max(1.12, 1 + 0.12 * k)  # a longer slide needs a tighter window, or the frame edge stops it
     if move == "dolly":
-        pair = rect(fx - W * 0.05, fy, 1.12), rect(fx + W * 0.05, fy, 1.12)
+        pair = rect(fx - W * step, fy, side_zoom), rect(fx + W * step, fy, side_zoom)
     elif move == "tilt":
-        pair = rect(fx, fy - H * 0.05, 1.12), rect(fx, fy + H * 0.05, 1.12)
+        pair = rect(fx, fy - H * step, side_zoom), rect(fx, fy + H * step, side_zoom)
     elif move == "crane":
-        pair = rect(fx, fy - H * 0.04, 1.04), rect(fx, fy, zoom + 0.03)
+        pair = rect(fx, fy - H * rise, 1.04), rect(fx, fy, zoom + 0.03)
     else:
         pair = (0.0, 0.0, float(W), float(H)), rect(fx, fy, zoom)
     return (pair[1], pair[0]) if reverse else pair
@@ -1559,6 +1566,58 @@ def still_motion(still, mask, count):
     return frames
 
 
+def piece_frame_box(prep):
+    """Where the piece is in the frames (x1, y1, x2, y2, frame pixels): its mask carried through both keyframe crops,
+    joined — the camera path runs between them. None without a mask."""
+    mask = prep.get("mask")
+    if mask is None:
+        return None
+    ys, xs = np.where(np.asarray(mask) > 128)
+    if not len(xs):
+        return None
+    corners = np.array([[xs.min(), xs.max(), xs.min(), xs.max()], [ys.min(), ys.min(), ys.max(), ys.max()],
+                        [1, 1, 1, 1]], dtype=np.float64)
+    pts = np.hstack([rect_to_h(r) @ corners for r in prep["rects"]])
+    return float(pts[0].min()), float(pts[1].min()), float(pts[0].max()), float(pts[1].max())
+
+
+def circle_camera(frames, direction, amount=1.0, keep=None):
+    """The jeweller's circular motion: the camera drifts once round a small circle (1 clockwise, -1 anticlockwise)
+    over the finished frames — after the real product is locked in and the quality check passed, so the piece is the
+    locked one, only re-framed like any camera crop. It eases in from the whole frame and back out to it. keep (the
+    piece's box) stays inside the view: where the piece needs the room the drift gets smaller, never cuts it. The
+    jewellery itself never turns: a real orbit around it warps the piece."""
+    n = len(frames)
+    if n < 2 or not direction:
+        return frames
+    h, w = frames[0].shape[:2]
+    k = min(1.5, max(0.3, float(amount or 1.0)))
+    radius, peak = 0.035 * k * w, 0.10 * k
+    if keep is not None:
+        pad = 0.02 * w
+        kx1, ky1, kx2, ky2 = max(0.0, keep[0] - pad), max(0.0, keep[1] - pad), min(w, keep[2] + pad), min(h, keep[3] + pad)
+    out = []
+    for i, frame in enumerate(frames):
+        t = i / (n - 1)
+        env = ease(t / 0.18) * ease((1.0 - t) / 0.18)
+        angle = direction * 2 * np.pi * ease(t)
+        z = 1.0 + peak * env
+        cx = w / 2 + radius * env * np.cos(angle)
+        cy = h / 2 + radius * env * np.sin(angle)
+        if keep is not None:
+            # The widest view that still drifts: never tighter than the piece's box allows (around this centre).
+            room = min(w / (2 * max(cx - kx1, kx2 - cx, 1.0)), h / (2 * max(cy - ky1, ky2 - cy, 1.0)))
+            z = max(1.0, min(z, room))
+        half_w, half_h = w / (2 * z), h / (2 * z)
+        cx, cy = min(max(cx, half_w), w - half_w), min(max(cy, half_h), h - half_h)
+        if abs(z - 1.0) < 1e-6:
+            out.append(frame)
+            continue
+        m = np.float32([[z, 0, w / 2 - z * cx], [0, z, h / 2 - z * cy]])
+        out.append(cv2.warpAffine(frame, m, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT))
+    return out
+
+
 def with_retries(what, fn, attempts=4):
     """fn() with backoff on network errors; a client error (expired or wrong URL) fails at once."""
     for attempt in range(1, attempts + 1):
@@ -1701,15 +1760,20 @@ def prepare_clip(work):
             if len(xs):
                 focus = (float(xs.mean()), float(ys.mean()))
         with_model = bool(re.search(r"\\b(model|person|woman|man|wearing|worn)\\b", clip["prompt"], re.I))
+        chosen = clip.get("motion") or {}  # the jeweller's own move (checked by the API); absent = read the text
         move, reverse = camera_move(clip["prompt"])
+        if chosen.get("move") in ("push", "dolly", "tilt", "crane"):
+            move, reverse = chosen["move"], bool(chosen.get("reverse"))
+        amount = min(1.5, max(0.3, float(chosen.get("amount") or 1.0)))
+        circle = int(chosen.get("circle") or 0)
         if globals().get("FAST_VIDEO"):  # TI2V-5B starts from the whole still; the prompt alone moves the camera
             full = (0.0, 0.0, float(still.width), float(still.height))
             work.prep = {"still": still, "mask": mask, "rects": (full, full), "lock_rects": None, "inputs": {},
-                         "with_model": with_model}
+                         "with_model": with_model, "circle": circle, "amount": amount}
         else:
-            rects = keyframe_rects(still.size, move, focus, with_model, reverse)
+            rects = keyframe_rects(still.size, move, focus, with_model, reverse, amount)
             work.prep = {"still": still, "mask": mask, "rects": rects, "lock_rects": rects, "inputs": {},
-                         "with_model": with_model}
+                         "with_model": with_model, "circle": circle, "amount": amount}
     p = work.size()
     size = (p["width"], p["height"])
     if size not in work.prep["inputs"]:
@@ -1833,6 +1897,8 @@ def stage_cpu(work, progress):
                 frames = add_glints(frames, lock_info)
                 del lock_info
             notes, seed = ["every rendered take lost the piece: this clip moves the camera over the still"], None
+        if prep.get("circle"):
+            frames = circle_camera(frames, prep["circle"], prep.get("amount", 1.0), piece_frame_box(prep))
         progress(work, 0.9, f"Encoding {work.label}" +
                  (f" · real product in {locked}/{len(frames)} frames" if locked is not None else ""), True)
         encode_frames(grade_frames(frames), best["fps"], reel, polish=True)
@@ -2044,7 +2110,9 @@ export function jobLiteral(job: WorkerNotebookJob): string {
 
 /** Model files as a Python list of (url, path) tuples (JSON strings are valid Python strings). */
 export function modelFilesPy(files: { url: string; path: string }[]): string {
-  return '[\n' + files.map((f) => `    (${JSON.stringify(f.url)},\n     ${JSON.stringify(f.path)}),`).join('\n') + '\n]';
+  return (
+    '[\n' + files.map((f) => `    (${JSON.stringify(f.url)},\n     ${JSON.stringify(f.path)}),`).join('\n') + '\n]'
+  );
 }
 
 const VIDEO_MODEL_FILES_PY = modelFilesPy(VIDEO_MODEL_FILES);

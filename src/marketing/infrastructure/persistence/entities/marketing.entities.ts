@@ -8,7 +8,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 
-import type { InstagramPostOptions, MarketingScheduledPostItem } from '../../../application/shared/domain';
+import type { InstagramPostOptions, MarketingScheduledPostItem, ReelMotion } from '../../../application/shared/domain';
 
 /** user_id columns refer to ByajBazaar users in the main database — there are no cross-database foreign keys. */
 
@@ -25,6 +25,7 @@ export class MarketingCampaignEntity {
   @Column({ type: 'varchar', length: 10 }) quality: string;
   @Column({ type: 'varchar', length: 10, default: 'exact' }) imageMode: string;
   @Column({ type: 'varchar', length: 10, default: 'detailed' }) videoEngine: string;
+  @Column({ type: 'jsonb', nullable: true }) motion: ReelMotion | null;
   @Column({ type: 'varchar', length: 20 }) status: string;
   @Column({ type: 'smallint', default: 0 }) progress: number;
   @Column({ type: 'varchar', length: 255, nullable: true }) stageMessage: string | null;
@@ -43,6 +44,7 @@ export class MarketingSceneEntity {
   @Column({ type: 'smallint' }) index: number;
   @Column({ type: 'text' }) imagePrompt: string;
   @Column({ type: 'text' }) motionPrompt: string;
+  @Column({ type: 'jsonb', nullable: true }) motion: ReelMotion | null;
   @Column({ type: 'varchar', length: 500, nullable: true }) imageKey: string | null;
   @Column({ type: 'varchar', length: 20 }) imageStatus: string;
   @Column({ type: 'varchar', length: 500, nullable: true }) videoKey: string | null;
@@ -229,6 +231,20 @@ export class MarketingVoiceoverEntity {
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt: Date;
 }
 
+/** Reel motions a jeweller saved because they worked well (picked again when making a reel). */
+@Entity('marketing_reel_motions')
+@Index('IDX_marketing_reel_motions_user', ['userId', 'createdAt'])
+export class MarketingReelMotionEntity {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ type: 'uuid' }) userId: string;
+  @Column({ type: 'varchar', length: 60 }) name: string;
+  @Column({ type: 'varchar', length: 30 }) camera: string;
+  @Column({ type: 'varchar', length: 10 }) strength: string;
+  @Column({ type: 'varchar', length: 80, nullable: true }) ambience: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt: Date;
+}
+
 export const MARKETING_ENTITY_CLASSES = [
   MarketingCampaignEntity,
   MarketingSceneEntity,
@@ -242,4 +258,5 @@ export const MARKETING_ENTITY_CLASSES = [
   MarketingScheduledPostEntity,
   MarketingSettingEntity,
   MarketingVoiceoverEntity,
+  MarketingReelMotionEntity,
 ];

@@ -67,6 +67,8 @@ import {
   jewelleryWearer,
   LOGO_VIDEO_PROMPT,
   productOnlyScene,
+  reelMotionCameraText,
+  reelMotionWorkerSpec,
   VIDEO_NEGATIVE,
 } from '../../campaigns';
 import {
@@ -76,6 +78,8 @@ import {
   jobTarget,
   kernelSlugOf,
   minutesSince,
+  inReadyWindow,
+  READY_HANDOVER_SECONDS,
   MIN_GPU_HOURS,
   STARTING_MAX_MS,
   SESSION_LOST_MS,
@@ -121,6 +125,8 @@ const MAX_WAITING_MS = 12 * 60 * 60 * 1000;
 const RECHECK_DELAY_SECONDS = 120;
 /** A setup that has not moved for this long gets a dispatch when the assistant asks for a worker. */
 const SETUP_NUDGE_MINUTES = 10;
+/** Always-ready worker: keep its voice engine loaded this long (renewed at every idle poll). */
+const ALWAYS_READY_VOICE_SECONDS = 600;
 /** Retry a failed account setup after this long. */
 const SETUP_RETRY_MS = 6 * 60 * 60 * 1000;
 /** Automatic continuations per job (expired / crashed / hung Kaggle sessions). */
@@ -243,7 +249,30 @@ export function laneStatus(raw: unknown): AiVoiceLaneStatus | null {
     failed: count(r.failed),
     error: typeof r.error === 'string' ? r.error.slice(0, 300) : null,
     lastReply: replyTiming(r.lastReply, num, count),
+    readySeconds: num(r.readySeconds),
+    boot: bootTimes(r.boot),
   };
+}
+
+/** Boot step → seconds, known step names only. */
+function bootTimes(raw: unknown): Record<string, number> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const steps = [
+    'comfy_requirements',
+    'voice_packages',
+    'image_packages',
+    'voice',
+    'analyst',
+    'segmenter',
+    'klein',
+    'video',
+  ];
+  const out: Record<string, number> = {};
+  for (const step of steps) {
+    const v = (raw as Record<string, unknown>)[step];
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[step] = Math.round(v);
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 function replyTiming(
@@ -526,13 +555,22 @@ export class MarketingRenderService {
     );
     if (!wanted.length) return null;
 
-    const clips: RenderClipSpec[] = wanted.map((s) => ({
-      key: sceneClipKey(s.index),
-      sceneId: s.id,
-      imageKey: s.imageKey,
-      prompt: buildSceneVideoPrompt(s.motionPrompt, s.imagePrompt),
-      outputKey: MarketingKeys.sceneVideo(campaign.userId, campaign.id, s.index),
-    }));
+    const clips: RenderClipSpec[] = wanted.map((s) => {
+      // The jeweller's move (this scene's, else the campaign's); none = the scene's own move, exactly as before.
+      const chosen = s.motion ?? campaign.motion ?? null;
+      return {
+        key: sceneClipKey(s.index),
+        sceneId: s.id,
+        imageKey: s.imageKey,
+        prompt: buildSceneVideoPrompt(
+          s.motionPrompt,
+          s.imagePrompt,
+          chosen ? { camera: reelMotionCameraText(chosen), ambience: chosen.ambience } : null,
+        ),
+        outputKey: MarketingKeys.sceneVideo(campaign.userId, campaign.id, s.index),
+        ...(chosen ? { motion: reelMotionWorkerSpec(chosen) } : {}),
+      };
+    });
 
     const brand = await this.brands.find(campaign.userId);
     const logoJob = await this.jobs.findOpenFor({ userId: campaign.userId, kind: ERenderJobKind.Logo });
@@ -816,6 +854,19 @@ export class MarketingRenderService {
       );
       return 'starting';
     }
+    const forAssistant = retry ?? { since: new Date().toISOString(), attempt: 1 };
+    return this.startWarmWorker(forAssistant, 'ByajBazaar AI voice');
+  }
+
+  /**
+   * Starts one warm worker on the account dispatch would pick (free slot, GPU hours, not resting), booting its voice
+   * engine first. `forAssistant`: the assistant asked for it (its boot watch replaces it on another account if it does
+   * not boot). Always-ready workers never go to a paid (Colab) account: they wait idle for hours.
+   */
+  private async startWarmWorker(
+    forAssistant: { since: string; attempt: number } | null,
+    purpose: 'ByajBazaar AI voice' | 'always ready',
+  ): Promise<'starting' | 'unavailable'> {
     const workers = new Map((await this.pool.workers()).map((w) => [w.id, w]));
     const busy = await this.jobs.countBusyByWorker();
     const accounts = (await this.accounts.list()).filter((a) => workers.has(a.username));
@@ -830,24 +881,45 @@ export class MarketingRenderService {
       await this.scheduleRecheck();
     }
     const { candidates, unavailable } = await this.renderCandidates(accounts, workers, busy);
-    const candidate = pickDispatchCandidate(candidates);
+    const candidate = pickDispatchCandidate(
+      purpose === 'always ready' ? candidates.filter((c) => !c.paid) : candidates,
+    );
+    const label = purpose === 'always ready' ? 'Always ready' : 'Assistant voice';
     if (!candidate) {
       if (!workers.size) unavailable.push('no Kaggle account is configured');
-      this.logger.warn({ unavailable }, 'Assistant voice: no Kaggle account can start a GPU worker');
+      this.logger.warn({ unavailable }, `${label}: no Kaggle account can start a GPU worker`);
       return 'unavailable';
     }
     const slot = await this.freeSlot(candidate.username, candidate.concurrency);
-    const forAssistant = retry ?? { since: new Date().toISOString(), attempt: 1 };
-    const started = await this.startSession(candidate.username, slot, forAssistant);
+    const started = await this.startSession(candidate.username, slot, forAssistant, true);
     if (started) {
       this.logger.info(
-        { account: candidate.username, slot, attempt: forAssistant.attempt },
-        'Warm GPU worker started for ByajBazaar AI voice',
+        { account: candidate.username, slot, attempt: forAssistant?.attempt ?? null },
+        `Warm GPU worker started for ${purpose}`,
       );
     } else {
-      this.logger.warn({ account: candidate.username, slot }, 'Assistant voice: the GPU worker could not start');
+      this.logger.warn({ account: candidate.username, slot }, `${label}: the GPU worker could not start`);
     }
     return started ? 'starting' : 'unavailable';
+  }
+
+  /**
+   * Always ready (admin → Kaggle → Always ready): during the window one warm worker is kept up, so no reel or Hindi
+   * reply waits for a GPU to boot. A new one starts when none is booting or running with more than
+   * READY_HANDOVER_SECONDS of Kaggle session time left — the replacement boots while the old one still works. Run every
+   * minute by the marketing cron; outside the window nothing is started (idle workers stop as usual).
+   */
+  async keepReady(now: Date = new Date()): Promise<'off' | 'ready' | 'starting' | 'unavailable'> {
+    const { alwaysReady } = await this.settings.kaggle();
+    if (!inReadyWindow(alwaysReady, now)) return 'off';
+    await this.reapSessions(); // a worker that stopped polling must not count as ready
+    const covering = (await this.jobs.listSessions()).filter(
+      (s) =>
+        s.status === ERenderJobStatus.Starting ||
+        (s.payload.session?.remainingSeconds ?? Number.POSITIVE_INFINITY) > READY_HANDOVER_SECONDS,
+    );
+    if (covering.length) return 'ready';
+    return this.startWarmWorker(null, 'always ready');
   }
 
   /**
@@ -927,6 +999,7 @@ export class MarketingRenderService {
     workerId: string,
     slot: number,
     forAssistant: { since: string; attempt: number } | null = null,
+    voiceFirst = false,
   ): Promise<boolean> {
     const session = await this.jobs.create({
       kind: ERenderJobKind.Worker,
@@ -958,6 +1031,8 @@ export class MarketingRenderService {
         provider: colab ? 'colab' : 'kaggle',
         ...(colab && cache?.startsWith('gs://') ? { modelsGcs: cache } : {}),
         ...(aiVoice ? { aiVoice } : {}),
+        // Started for the assistant / always ready: its boot installs and copies the voice engine first.
+        ...(aiVoice && voiceFirst ? { voiceFirst: true } : {}),
       });
       const pushed = await this.pool.pushNotebook(
         workerId,
@@ -1242,8 +1317,11 @@ export class MarketingRenderService {
         const left = s.payload.session?.remainingSeconds ?? 0;
         return left < remaining || (left === remaining && s.id > session.id);
       });
-    const limitMs = (await this.settings.kaggle()).warmIdleMinutes * 60_000;
-    if (!aiVoiceHot && idleMs >= (keeper ? limitMs : Math.min(limitMs, EXTRA_IDLE_MS))) {
+    const kaggleSettings = await this.settings.kaggle();
+    const limitMs = kaggleSettings.warmIdleMinutes * 60_000;
+    // Always-ready hours: the warm worker waits however long it takes, with its voice engine loaded.
+    const keptReady = keeper && inReadyWindow(kaggleSettings.alwaysReady);
+    if (!aiVoiceHot && !keptReady && idleMs >= (keeper ? limitMs : Math.min(limitMs, EXTRA_IDLE_MS))) {
       return stop(`idle for ${Math.round(idleMs / 60_000)} min`);
     }
     await this.jobs.update(session.id, {
@@ -1251,7 +1329,11 @@ export class MarketingRenderService {
       stageMessage: `Warm · idle ${Math.floor(idleMs / 60_000)} min`,
       payload: { ...session.payload, session: { ...base, state: 'idle', idleSince } },
     });
-    return { pollSeconds: SESSION_POLL_SECONDS, listening: !!state.connectionId };
+    return {
+      pollSeconds: SESSION_POLL_SECONDS,
+      listening: !!state.connectionId,
+      ...(keptReady ? { aiVoiceKeepSeconds: ALWAYS_READY_VOICE_SECONDS } : {}),
+    };
   }
 
   /**
@@ -1896,6 +1978,7 @@ export class MarketingRenderService {
         negative: VIDEO_NEGATIVE,
         seed: -1,
         uploadUrl: await this.storage.generateUploadUrlAsync(c.outputKey, EAttachmentMimeType.VideoMp4),
+        ...(c.motion ? { motion: c.motion } : {}),
       })),
     );
 

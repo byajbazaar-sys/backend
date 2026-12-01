@@ -10,3 +10,6 @@ export * from './marketing-queue-message.model';
 export * from './marketing-worker-event.model';
 export * from './worker-session-poll-request.model';
 export * from './worker-session-poll-response.model';
+export * from './reel-motion-request.model';
+export * from './save-reel-motion-request.model';
+export * from './reel-motion-response.model';

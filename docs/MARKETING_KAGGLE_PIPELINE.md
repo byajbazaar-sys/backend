@@ -515,6 +515,27 @@ and where it holds, the still's piece is used as is (`restore_product(..., trust
 A redrawn still with no restored product gets a mask over the drawn piece (its matched outline, or the judge's
 `piece_box`), so even those clips are locked.
 
+### Camera motion chosen by the jeweller (reels)
+
+By default nothing changes: each scene gets the AI's own safe camera move (push-in, sideways dolly, tilt or crane),
+read from the scene's CAMERA sentence into the first / last keyframes. A jeweller can instead pick a motion for the
+whole reel (create form → Options → Camera motion) or for one scene (scene menu → "New motion only"), and save the
+ones that work (`marketing_reel_motions`, up to 30 each; `GET/POST /marketing/motions`, `PUT/DELETE
+/marketing/motions/:id`).
+
+- **What a motion is** (`ReelMotion`, `features/campaigns/utils/reel-motion.ts`): a camera move — push-in,
+  pull-back, slide left / right, tilt down / up, crane down / up, circle clockwise / anticlockwise — a strength
+  (subtle 0.6 · normal 1 · strong 1.35 × the default distance) and optional ambience words ("rose petals drifting"),
+  checked with the same rules as the AI's motions (`RISKY_MOTION`, `hasPeople`: nothing may move, turn or hold the
+  piece; no people). Campaign `motion` / scene `motion` (jsonb, NULL = default); a scene's wins.
+- **How it is rendered:** the clip spec carries `motion: {move, reverse, amount, circle}` and the CAMERA sentence says
+  the same move. `prepare_clip` uses the spec instead of reading the text; `keyframe_rects(…, amount)` is unchanged
+  at 1 (checked: identical keyframes for every default move). The fast engine reads the move from the text, as before.
+- **Circle:** never a real orbit (it warps the piece). The clip is rendered as a gentle push-in; `circle_camera` then
+  drifts the view once round a small circle over the finished frames — after the product lock and the quality check
+  — easing in from and out to the whole frame, and shrinking wherever the piece's box (its mask through the
+  keyframes, `piece_frame_box`) needs the room, so the piece is never cut.
+
 ## 6a. The voice notebook (voiceovers)
 
 **What it is:** the Marketing page's **Voice studio** tab turns text into speech in the voice of an uploaded sample
@@ -676,6 +697,31 @@ that no free worker will take, it starts a new worker straight away. So:
 
 - 1 worker idle, 1 job arrives → the idle worker takes it within ~10 s. Nothing new starts.
 - 1 worker busy, 1 job arrives → a second worker starts immediately.
+
+### Always ready (no boot wait)
+
+Admin → Kaggle → **Always ready** (`alwaysReady: {enabled, from, to}`, India time, off by default): during the window
+one warm worker is kept up, so no reel and no Hindi reply waits for a GPU to boot.
+
+- **Started by** `keepReady()`, run every minute by the marketing cron (`marketing-publisher` handler) and right after
+  the setting is saved: when no worker is booting, and none is running with more than 40 min of Kaggle session time
+  left (`READY_HANDOVER_SECONDS`), one starts on the account dispatch would pick (never a paid Colab account). So the
+  replacement boots while the old worker still works, before Kaggle's 12-hour limit.
+- **Kept up:** the idle worker with the most session time left is not stopped for idling during the window, and its
+  idle polls carry `aiVoiceKeepSeconds` — its voice engine stays loaded (started if it is not). It still takes image
+  and video jobs (it is not voice-only, or every image job would boot a second worker); the voice engine steps aside
+  for them and comes back after.
+- **Cost:** GPU hours for the whole window — 10:00–21:00 is ~77 h a week of the accounts' ~30 h each.
+- Outside the window everything works as before (idle rules below).
+
+### Voice-first boot (faster cold start, no extra cost)
+
+A worker started for ByajBazaar AI or for the always-ready hours gets `voiceFirst`: its boot installs ComfyUI's
+requirements, then the ChatterBox node and its packages (`boot_voice_packages`), then the image packages, and copies
+the small voice model before the ~35 GB of image models (it used to wait behind them, and the voice engine installed
+its packages itself only once it started). Other workers keep the old order. The engine waits for the boot's install
+(`boot_wait("voice_packages")`) instead of installing twice. Admin health → `worker.aiVoice.readySeconds` (boot to a
+speaking engine) and `worker.aiVoice.boot` (seconds to each boot step) show where a cold start goes.
 
 ### When does a worker stop? (idle rules)
 

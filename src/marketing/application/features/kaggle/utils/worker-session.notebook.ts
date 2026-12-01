@@ -8,7 +8,7 @@ import {
   VOICE_MODEL_FILES,
 } from './model-cache';
 import { COMFY_CHECKOUT_PY, MODEL_CHECK_PY } from './model-check.notebook';
-import { voiceEngineSource } from './voice-worker.notebook';
+import { CHATTERBOX_NODE, voiceEngineSource } from './voice-worker.notebook';
 import { WorkerSessionNotebookJob } from './worker-session-notebook-job';
 
 const md = (source: string) => ({ cell_type: 'markdown', metadata: {}, source });
@@ -147,20 +147,50 @@ const CELL_BOOT = `
 # read the fast local disk instead of the dataset mount. Jobs wait for the step they need (WORKER["boot"]).
 import threading, shutil
 
-BOOT = {key: threading.Event() for key in ("image_packages", "comfy_requirements", "analyst", "segmenter", "klein",
-                                           "voice", "video")}
+BOOT = {key: threading.Event() for key in ("image_packages", "comfy_requirements", "voice_packages", "analyst",
+                                           "segmenter", "klein", "voice", "video")}
 WORKER["boot"] = BOOT
+# Seconds from here to each finished step (reported with the voice lane's state: what a cold start spends its time on).
+WORKER["boot_started"] = time.time()
+WORKER["boot_times"] = {}
+# Started for the assistant or the always-ready hours: the voice engine's packages and model come first.
+VOICE_FIRST = bool(SESSION.get("voiceFirst") and SESSION.get("aiVoice"))
 DISK_RESERVE = 12e9  # left free for outputs, pip and ComfyUI's own files; files that don't fit stay on the mount
 
 
+def boot_voice_packages():
+    """The ChatterBox node and its packages — what the voice engine installed when it started — so the assistant's
+    engine only has to start and load its model. Nothing without the voice lane; on failure the engine installs."""
+    if not SESSION.get("aiVoice"):
+        return
+    node_dir = os.path.join(COMFY_DIR, "custom_nodes", BOOT_CONFIG["voiceNode"]["dir"])
+    if not os.path.isdir(node_dir):
+        subprocess.run(["git", "clone", "--depth", "1", BOOT_CONFIG["voiceNode"]["repo"], node_dir], check=True,
+                       capture_output=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-r", os.path.join(node_dir, "requirements.txt")],
+                   check=True, capture_output=True)
+    try:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pykakasi"], check=True, capture_output=True)
+    except Exception:
+        pass  # Japanese text only; the node skips it when missing
+    if WORKER.get("comfy_requirements"):
+        WORKER["voice_installed"] = True
+
+
 def boot_installs():
-    steps = (("image_packages", BOOT_CONFIG["imagePip"]),
-             ("comfy_requirements", ["-r", f"{COMFY_DIR}/requirements.txt"]))
-    for key, args in steps:
+    image = ("image_packages", BOOT_CONFIG["imagePip"])
+    comfy = ("comfy_requirements", ["-r", f"{COMFY_DIR}/requirements.txt"])
+    voice = ("voice_packages", None)
+    # A voice-first worker has its voice engine minutes sooner; the image packages follow.
+    for key, args in ((comfy, voice, image) if VOICE_FIRST else (image, comfy, voice)):
         started = time.time()
         try:
-            subprocess.run([sys.executable, "-m", "pip", "install", "-q", *args], check=True, capture_output=True)
-            WORKER[key] = True
+            if args is None:
+                boot_voice_packages()
+            else:
+                subprocess.run([sys.executable, "-m", "pip", "install", "-q", *args], check=True, capture_output=True)
+                WORKER[key] = True
+            WORKER["boot_times"][key] = round(time.time() - WORKER["boot_started"])
             print(f"Boot: {key} installed in {time.time() - started:.0f}s", flush=True)
         except Exception as exc:
             print(f"Boot: {key} install failed (the job installs it instead): {exc}", flush=True)
@@ -190,8 +220,10 @@ def stage(src, dst):
 
 def boot_staging():
     started, copied, kept, broken = time.time(), 0, 0, []
-    # In the order a job needs them: the analyst plans first, then klein paints; video files last.
-    for group in ("analyst", "segmenter", "klein", "voice", "video"):
+    # In the order a job needs them: the analyst plans first, then klein paints; video files last. A voice-first
+    # worker copies the small voice model first (it waited behind ~35 GB of image models).
+    order = ("analyst", "segmenter", "klein", "voice", "video")
+    for group in (("voice",) + tuple(g for g in order if g != "voice")) if VOICE_FIRST else order:
         try:
             for uri, dst, _, size, path in [item for item in GCS_FILES if item[2] == group]:  # Colab: from the bucket
                 try:
@@ -217,6 +249,7 @@ def boot_staging():
                     print(f"Boot: could not copy {os.path.basename(dst)} ({exc}); it is read from the mount", flush=True)
         finally:
             BOOT[group].set()
+            WORKER["boot_times"][group] = round(time.time() - WORKER["boot_started"])
     if LINKED or GCS_FILES:
         print(f"Boot: {copied} model files copied to the local disk in {time.time() - started:.0f}s"
               + (f", {kept} not copied" if kept else ""), flush=True)
@@ -260,7 +293,8 @@ def ai_voice_diag():
     up = bool(voice and voice.get("proc") is not None and voice["proc"].poll() is None)
     engine = ("paused" if WORKER.get("heavy") else "starting" if state["starting"] else
               "ready" if up and state.get("warm_pid") == voice["proc"].pid else "cold" if up else "off")
-    return {"engine": engine, "connected": state["ws"] is not None, **state["diag"]}
+    return {"engine": engine, "connected": state["ws"] is not None, **state["diag"],
+            "boot": dict(WORKER.get("boot_times") or {})}
 
 
 if AI_VOICE:
@@ -383,6 +417,8 @@ if AI_VOICE:
             comfy.close()
         AI["warm_pid"] = voice["proc"].pid
         AI["diag"]["warmSeconds"] = round(time.time() - started, 1)
+        if AI["diag"].get("readySeconds") is None:  # the first time: how long from boot to a speaking engine
+            AI["diag"]["readySeconds"] = round(time.time() - WORKER.get("boot_started", started))
         print(f"AI voice: voice model loaded, warm-up spoken in {time.time() - started:.0f}s", flush=True)
 
     def ai_start_engine():
@@ -603,7 +639,8 @@ if AI_VOICE:
                 last = None
                 while not WORKER.get("stopping"):
                     ready = ai_voice_ready()
-                    if (not ready and ai_voice_hot() and not WORKER.get("heavy") and not AI["starting"]
+                    wanted = ai_voice_hot() or AI.get("keep_until", 0) > time.time()  # in use, or always ready
+                    if (not ready and wanted and not WORKER.get("heavy") and not AI["starting"]
                             and time.time() - AI.get("failed_at", 0) > 60):
                         AI["starting"] = True
                         threading.Thread(target=ai_start_engine, daemon=True).start()
@@ -848,6 +885,9 @@ while True:
     if answer.get("stop"):
         reason = answer.get("reason") or "stopped by the backend"
         break
+    if answer.get("aiVoiceKeepSeconds") and WORKER.get("ai_voice"):
+        # Always-ready hours: the voice engine stays loaded (started now if it is not), renewed at every idle poll.
+        WORKER["ai_voice"]["keep_until"] = time.time() + float(answer["aiVoiceKeepSeconds"])
     if answer.get("repair"):  # the last job failed because this session's setup broke: repair it, then go on
         try:
             repair_session(answer["repair"])
@@ -910,6 +950,7 @@ const BOOT_CONFIG = {
   analyst: IMAGE_MODELS.analyst,
   kleinPaths: IMAGE_COMFY_FILES.map((f) => f.path),
   voicePaths: VOICE_MODEL_FILES.map((f) => f.path),
+  voiceNode: CHATTERBOX_NODE,
   comfyFiles: modelCacheContents().comfy.map((f) => f.path),
   groups: {
     image: IMAGE_COMFY_FILES.map((f) => f.path),
@@ -933,7 +974,7 @@ const pyJson = (value: unknown): string => JSON.stringify(JSON.stringify(value))
  * (ByajBazaar was deployed since) is stopped at its next idle poll and replaced, so a fix to the notebook reaches the
  * workers without anyone stopping them by hand. Change it whenever the notebook changes in a way that matters.
  */
-export const WORKER_NOTEBOOK_VERSION = '2026-11-30.self-repair';
+export const WORKER_NOTEBOOK_VERSION = '2026-12-01.self-repair.voice-first-boot';
 
 export function buildWorkerSessionNotebook(job: WorkerSessionNotebookJob): Record<string, unknown> {
   return {

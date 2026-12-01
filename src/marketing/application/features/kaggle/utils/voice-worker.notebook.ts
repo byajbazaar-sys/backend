@@ -8,6 +8,12 @@ const md = (source: string) => ({ cell_type: 'markdown', metadata: {}, source })
 const code = (source: string) => ({ cell_type: 'code', metadata: {}, execution_count: null, outputs: [], source });
 
 /** ComfyUI + ComfyUI_Fill-ChatterBox on port 8190, on whichever T4 has room (Python, String.raw: no escaping). */
+/** The ChatterBox ComfyUI node (repo, folder under custom_nodes): the warm session's boot installs it too. */
+export const CHATTERBOX_NODE = {
+  repo: 'https://github.com/filliptm/ComfyUI_Fill-ChatterBox.git',
+  dir: 'ComfyUI_Fill-ChatterBox',
+};
+
 const CELL_VOICE_ENGINE = String.raw`
 # ---- Voice engine: ComfyUI + ComfyUI_Fill-ChatterBox on its own port, next to whatever the session has loaded ----
 # ChatterBox Multilingual is small (~3-4 GB of VRAM), so it runs on whichever T4 has room — normally GPU 1 beside the
@@ -205,6 +211,8 @@ try:
             WORKER.pop("comfy_requirements", None)
             WORKER.pop("video_installed", None)
             WORKER.pop("voice_installed", None)
+        # A warm session's boot clones and installs the node: wait for it (never two clones / pip runs at once).
+        boot_wait("voice_packages", "Installing the voice engine", 4)
         if not os.path.isdir(NODE_DIR):
             subprocess.run(["git", "clone", "--depth", "1", NODE_REPO, NODE_DIR], check=True)
         if not WORKER.get("voice_installed"):

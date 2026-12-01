@@ -61,6 +61,35 @@ export function bootCheck(input: {
   return { stuck: false };
 }
 
+/** A worker this close to Kaggle's session limit no longer counts as "ready": its replacement boots meanwhile. */
+export const READY_HANDOVER_SECONDS = 40 * 60;
+
+/** Minutes after midnight of "HH:MM" (null when malformed). */
+function clockMinutes(value: string): number | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(value ?? '').trim());
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  return h <= 23 && min <= 59 ? h * 60 + min : null;
+}
+
+/**
+ * Inside the "always ready" window? India time (UTC+5:30, no daylight saving). from > to = the window runs past
+ * midnight; from = to = all day.
+ */
+export function inReadyWindow(
+  settings: { enabled: boolean; from: string; to: string } | undefined,
+  now: Date = new Date(),
+): boolean {
+  if (!settings?.enabled) return false;
+  const from = clockMinutes(settings.from);
+  const to = clockMinutes(settings.to);
+  if (from === null || to === null) return false;
+  const ist = (now.getUTCHours() * 60 + now.getUTCMinutes() + 330) % 1440;
+  if (from === to) return true;
+  return from < to ? ist >= from && ist < to : ist >= from || ist < to;
+}
+
 export function notebookOf(kind: ERenderJobKind | string): KaggleNotebook {
   const value = String(kind);
   if (value === String(ERenderJobKind.Images)) return 'image';

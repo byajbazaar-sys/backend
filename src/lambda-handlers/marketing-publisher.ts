@@ -4,7 +4,7 @@ import { loadAppSettings } from '@shared-libs';
 import { Context, Handler } from 'aws-lambda';
 
 import { AppModule } from '../app.module';
-import { MarketingPublishingService } from '../marketing';
+import { MarketingPublishingService, MarketingRenderService } from '../marketing';
 
 let cachedApp: INestApplicationContext;
 
@@ -21,5 +21,11 @@ export const handler: Handler = async (
 ): Promise<Awaited<ReturnType<MarketingPublishingService['publishDuePosts']>>> => {
   context.callbackWaitsForEmptyEventLoop = false;
   const app = await bootstrap();
+  // Every minute anyway: also keeps one warm GPU worker up during the always-ready hours (admin → Kaggle). Never
+  // in the way of publishing.
+  await app
+    .get(MarketingRenderService)
+    .keepReady()
+    .catch((err: Error) => console.warn('Always ready: check failed', err.message));
   return app.get(MarketingPublishingService).publishDuePosts();
 };

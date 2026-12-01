@@ -57,6 +57,10 @@ export interface AiVoiceLaneStatus {
   error: string | null;
   /** Where the last reply's time went, to see what is worth making faster (absent before the first reply). */
   lastReply?: AiVoiceReplyTiming | null;
+  /** Seconds from the session's boot to its voice engine speaking (the first warm-up): the cold start. */
+  readySeconds?: number | null;
+  /** Seconds from boot to each finished boot step (packages, model copies): where a cold start goes. */
+  boot?: Record<string, number> | null;
 }
 
 /** One spoken reply on a worker, in seconds: ChatterBox generating, MP3 conversion, sending to the gateway. */

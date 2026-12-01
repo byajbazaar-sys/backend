@@ -2,6 +2,7 @@ import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsIn, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from 'class-validator';
 
+import { ReelMotionRequestModel } from './reel-motion-request.model';
 import {
   MARKETING_IMAGE_MODES,
   MARKETING_QUALITIES,
@@ -55,4 +56,13 @@ export class CreateCampaignRequestModel {
   @IsOptional()
   @IsIn(MARKETING_VIDEO_ENGINES)
   videoEngine?: string;
+
+  @ApiPropertyOptional({
+    type: ReelMotionRequestModel,
+    description: 'The camera move for every scene; leave it out for the default (a different safe move per scene)',
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ReelMotionRequestModel)
+  motion?: ReelMotionRequestModel;
 }

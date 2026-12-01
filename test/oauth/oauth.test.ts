@@ -18,6 +18,7 @@ import {
   ROLE_PRESETS,
   scopedPermissions,
 } from '../../src/application';
+import { isBlockedAddress } from '../../src/infrastructure/oauth/blocked-address';
 
 const VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk_extra';
 const ALL_SCOPES = oauthScopeIds();
@@ -515,5 +516,27 @@ describe('OAuth — helpers', () => {
       clientId: 'id:1',
       secret: 's x',
     });
+  });
+});
+
+describe('OAuth — metadata document fetch guard', () => {
+  it('public IPv4 / IPv6 hosts (chatgpt.com) are allowed; private, loopback and mapped addresses are not', () => {
+    assert.equal(isBlockedAddress('104.18.32.47', 4), false, 'Cloudflare IPv4 (chatgpt.com)');
+    assert.equal(isBlockedAddress('172.64.155.209', 4), false);
+    assert.equal(isBlockedAddress('2606:4700:90d2:7cbc:c29e:0:5ff2:75c4', 6), false);
+    for (const [address, family] of [
+      ['127.0.0.1', 4],
+      ['10.1.2.3', 4],
+      ['172.16.0.1', 4],
+      ['192.168.1.1', 4],
+      ['169.254.169.254', 4],
+      ['::1', 6],
+      ['fd00::1', 6],
+      ['fe80::1', 6],
+      ['::ffff:127.0.0.1', 6],
+      ['::ffff:104.18.32.47', 6],
+    ] as const) {
+      assert.equal(isBlockedAddress(address, family), true, address);
+    }
   });
 });

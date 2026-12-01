@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Expose, Type } from 'class-transformer';
 
 import { MarketingSceneResponseModel } from './marketing-scene-response.model';
+import { ReelMotionResponseModel } from './reel-motion-response.model';
 import { KaggleJobStatusResponseModel } from '../../../shared';
 import { CustomerErrorText, CustomerStageText } from '../../../shared/utils/customer-text';
 
@@ -14,6 +15,10 @@ export class MarketingCampaignResponseModel {
   @Expose() @ApiProperty() quality: string;
   @Expose() @ApiProperty({ enum: ['exact', 'ai'] }) imageMode: string;
   @Expose() @ApiProperty({ enum: ['detailed', 'fast'] }) videoEngine: string;
+  @Expose()
+  @Type(() => ReelMotionResponseModel)
+  @ApiPropertyOptional({ type: ReelMotionResponseModel, nullable: true, description: 'null = the default motion' })
+  motion?: ReelMotionResponseModel | null;
   @Expose() @ApiProperty() status: string;
   @Expose() @ApiProperty() progress: number;
   @Expose() @CustomerStageText() @ApiPropertyOptional() stageMessage?: string;

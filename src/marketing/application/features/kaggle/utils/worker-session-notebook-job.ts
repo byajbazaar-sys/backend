@@ -14,4 +14,6 @@ export interface WorkerSessionNotebookJob {
   modelsGcs?: string;
   /** ByajBazaar AI's voice lane: the gateway URL and token (utils/assistant-voice.ts). Absent = no lane. */
   aiVoice?: { url: string; token: string };
+  /** Started for the assistant or the always-ready hours: the boot installs and copies the voice engine first. */
+  voiceFirst?: boolean;
 }

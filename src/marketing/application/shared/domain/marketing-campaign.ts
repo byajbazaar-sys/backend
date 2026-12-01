@@ -1,3 +1,4 @@
+import { ReelMotion } from './reel-motion';
 import { ECampaignStatus } from '../enums';
 
 export interface MarketingCampaign {
@@ -14,6 +15,8 @@ export interface MarketingCampaign {
   imageMode: string;
   /** 'detailed' (Wan 2.2 A14B) or 'fast' (Wan 2.2 TI2V-5B) video render. */
   videoEngine: string;
+  /** The jeweller's camera move for every scene; null = the default (the AI's safe move per scene). */
+  motion?: ReelMotion | null;
   status: ECampaignStatus;
   progress: number;
   stageMessage?: string | null;

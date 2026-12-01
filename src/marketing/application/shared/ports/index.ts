@@ -21,3 +21,4 @@ export * from './i-render-jobs.repository';
 export * from './i-marketing-voiceovers.repository';
 export * from './i-marketing-text-writer';
 export * from './i-marketing-inbox';
+export * from './i-marketing-reel-motions.repository';

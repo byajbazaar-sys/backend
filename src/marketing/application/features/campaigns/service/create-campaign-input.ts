@@ -8,4 +8,6 @@ export interface CreateCampaignInput {
   imageMode?: string;
   /** detailed (default) = slower, most faithful video; fast = quicker video render. */
   videoEngine?: string;
+  /** The camera move for every scene (absent = the default: the AI's safe move per scene). */
+  motion?: unknown;
 }

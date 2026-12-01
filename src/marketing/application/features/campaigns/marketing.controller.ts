@@ -10,6 +10,7 @@ import {
   ParseUUIDPipe,
   Patch,
   Post,
+  Put,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -24,8 +25,10 @@ import {
   MarketingCapacityResponseModel,
   RegenerateBrandRequestModel,
   RegenerateSceneRequestModel,
+  SavedReelMotionResponseModel,
+  SaveReelMotionRequestModel,
 } from './models';
-import { MarketingCampaignsService } from './service';
+import { MarketingCampaignsService, MarketingReelMotionsService } from './service';
 import { MARKETING_ADMIN_GROUP } from '../../shared/utils/customer-text';
 import { UpdateBrandSettingsRequestModel } from '../branding/models/branded-image-query.model';
 /** Admins also get the raw render details (pipeline wording, render account, notebook); customers get neutral text. */
@@ -39,7 +42,10 @@ const out = <T>(cls: new () => T, value: unknown, identity?: IIdentity): T =>
 @UseGuards(ThrottlerGuard, UserAuthGuard, RolesGuard)
 @Controller('marketing')
 export class MarketingController {
-  constructor(private readonly campaigns: MarketingCampaignsService) {}
+  constructor(
+    private readonly campaigns: MarketingCampaignsService,
+    private readonly motions: MarketingReelMotionsService,
+  ) {}
 
   @Post('campaigns')
   @HttpCode(HttpStatus.ACCEPTED)
@@ -75,9 +81,37 @@ export class MarketingController {
   ) {
     return out(
       MarketingCampaignResponseModel,
-      await this.campaigns.regenerateScene(identity.userId, id, index, body.target),
+      await this.campaigns.regenerateScene(identity.userId, id, index, body.target, body.motion),
       identity,
     );
+  }
+
+  @Get('motions')
+  @ApiOperation({ summary: 'Reel motions the jeweller saved (camera moves that worked well for them)' })
+  async motionsList(@Identity() identity: IIdentity) {
+    return (await this.motions.list(identity.userId)).map((m) => out(SavedReelMotionResponseModel, m));
+  }
+
+  @Post('motions')
+  @ApiOperation({ summary: 'Save a reel motion to pick again' })
+  async motionSave(@Identity() identity: IIdentity, @Body() body: SaveReelMotionRequestModel) {
+    return out(SavedReelMotionResponseModel, await this.motions.save(identity.userId, { ...body }));
+  }
+
+  @Put('motions/:id')
+  @ApiOperation({ summary: 'Rename or change a saved reel motion' })
+  async motionUpdate(
+    @Identity() identity: IIdentity,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: SaveReelMotionRequestModel,
+  ) {
+    return out(SavedReelMotionResponseModel, await this.motions.update(identity.userId, id, { ...body }));
+  }
+
+  @Delete('motions/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async motionRemove(@Identity() identity: IIdentity, @Param('id', new ParseUUIDPipe()) id: string): Promise<void> {
+    await this.motions.remove(identity.userId, id);
   }
 
   @Get('brand')

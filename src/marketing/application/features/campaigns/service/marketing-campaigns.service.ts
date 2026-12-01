@@ -4,6 +4,7 @@ import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 import { BrandView } from './brand-view';
 import { CampaignView } from './campaign-view';
 import { CreateCampaignInput } from './create-campaign-input';
+import { requireReelMotion } from './marketing-reel-motions.service';
 import {
   MarketingBrand,
   MarketingCampaign,
@@ -86,6 +87,7 @@ export class MarketingCampaignsService {
       : 'hd';
     const imageMode = resolveImageMode(input.imageMode);
     const videoEngine: MarketingVideoEngine = input.videoEngine === 'fast' ? 'fast' : 'detailed';
+    const motion = input.motion ? requireReelMotion(input.motion) : null;
     if (!input.inventoryItemId && !input.image?.base64) {
       throw new BadRequestException('Choose an inventory item or upload a photo.');
     }
@@ -130,6 +132,7 @@ export class MarketingCampaignsService {
       quality,
       imageMode,
       videoEngine,
+      motion,
       status: ECampaignStatus.Planning,
       progress: 1,
       stageMessage: 'Queued',
@@ -267,7 +270,16 @@ export class MarketingCampaignsService {
    * Regenerate one scene: `image` = new Kaggle-generated scene image then a new video; `video` = new video from the
    * current image. Both re-merge the film.
    */
-  async regenerateScene(userId: string, id: string, index: number, target: 'image' | 'video'): Promise<CampaignView> {
+  /**
+   * `motion`: this scene's camera move from now on (null = back to the campaign's; undefined = unchanged).
+   */
+  async regenerateScene(
+    userId: string,
+    id: string,
+    index: number,
+    target: 'image' | 'video',
+    motion?: unknown,
+  ): Promise<CampaignView> {
     const campaign = await this.owned(userId, id);
     if (await this.scheduledPosts.hasOpenForSource(userId, 'campaign', id)) {
       throw new ConflictException('Cancel this campaign’s scheduled Instagram posts before regenerating its media.');
@@ -286,12 +298,19 @@ export class MarketingCampaignsService {
     if (imageJob) {
       throw new ConflictException('This campaign is generating images right now. Try again when it finishes.');
     }
+    // Checked before anything changes; the new video (and every later one of this scene) uses it.
+    const sceneMotion = motion === undefined ? undefined : motion === null ? null : requireReelMotion(motion);
 
     if (target === 'image') {
-      await this.scenes.update(scene.id, { imageStatus: EAssetStatus.Generating, videoStatus: EAssetStatus.Pending });
+      await this.scenes.update(scene.id, {
+        imageStatus: EAssetStatus.Generating,
+        videoStatus: EAssetStatus.Pending,
+        ...(sceneMotion !== undefined ? { motion: sceneMotion } : {}),
+      });
       await this.scheduler.schedule({ step: 'image', campaignId: id, sceneIndex: index, render: true });
     } else {
       if (scene.imageStatus !== EAssetStatus.Ready) throw new BadRequestException('Regenerate the image first.');
+      if (sceneMotion !== undefined) await this.scenes.update(scene.id, { motion: sceneMotion });
       const queued = await this.render.queueCampaignRender(id, [index]);
       if (!queued) throw new ConflictException('Could not queue the video. Try again in a moment.');
     }

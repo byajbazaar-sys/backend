@@ -164,7 +164,13 @@ export class KaggleCredentialsAdminService {
     const saved = await this.settings.saveKaggle({
       autoRecover: patch.autoRecover,
       ...(patch.warmIdleMinutes !== undefined ? { warmIdleMinutes: patch.warmIdleMinutes } : {}),
+      ...(patch.alwaysReady
+        ? {
+            alwaysReady: { enabled: patch.alwaysReady.enabled, from: patch.alwaysReady.from, to: patch.alwaysReady.to },
+          }
+        : {}),
     });
+    if (saved.alwaysReady.enabled) await this.render.keepReady().catch(() => undefined); // start it now, not next minute
     this.logger.info(saved, 'Kaggle settings updated');
     return saved;
   }

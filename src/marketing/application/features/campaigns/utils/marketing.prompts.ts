@@ -182,7 +182,7 @@ export function buildSceneImagePrompt(scene: string, title: string): string {
 }
 
 /** Motion that moves the jewellery or a body part — what warps the piece and pulls extra hands into the clip. */
-const RISKY_MOTION =
+export const RISKY_MOTION =
   /rotat|orbit|spin|turntable|twirl|\bturns?\b|turning|lift|pick|hold(?:s|ing)? (?:it|the)|touch|gestur|wave|reach|hand|finger|wrist|raises?/i;
 
 /** Safe camera moves, picked by a stable hash so a scene keeps the same move between renders. */
@@ -210,14 +210,21 @@ export function safeMotion(motion: string, withModel: boolean): string {
  * describes only the camera and the light — naming "hands" or "people", even as "no hands", pulls them in. The
  * first and last keyframes (crops of the still) fix the actual camera move. VIDEO_NEGATIVE is kept for CFG > 1.
  */
-export function buildSceneVideoPrompt(motion: string, scene = ''): string {
+export function buildSceneVideoPrompt(
+  motion: string,
+  scene = '',
+  chosen?: { camera: string; ambience?: string | null } | null,
+): string {
   const withModel = /\b(model|person|woman|man|female|male|wearing|worn)\b/i.test(`${scene} ${motion}`);
   const subject = withModel
     ? 'The model stays still and relaxed, wearing the jewellery exactly as in the first frame; same face, outfit and pose.'
     : 'The jewellery rests perfectly still in its setting; only the camera and the light move.';
+  // The jeweller's own motion (checked by parseReelMotion) replaces the scene's; without one, nothing changes.
+  const camera = chosen?.camera || safeMotion(motion, withModel);
+  const ambience = chosen?.ambience ? `AMBIENCE: ${chosen.ambience}, soft and gentle around the still piece. ` : '';
   return (
     `Photorealistic 5-second vertical luxury jewellery commercial shot that continues the opening image exactly. ` +
-    `${subject} CAMERA: ${safeMotion(motion, withModel)}, smooth and steady, easing in and out, ending calm. ` +
+    `${subject} CAMERA: ${camera}, smooth and steady, easing in and out, ending calm. ${ambience}` +
     `The jewellery stays identical in every frame — same silhouette, proportions, metal colour, enamel colours and ` +
     `every detail in its place — sharp, fully in frame and prominent from start to finish. ` +
     `LIGHT: soft premium lighting, gentle highlights travelling slowly across the polished metal, ` +
