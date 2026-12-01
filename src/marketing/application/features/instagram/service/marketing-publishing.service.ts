@@ -3,7 +3,11 @@ import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 import sharp from 'sharp';
 
 import { MarketingInstagramService } from './marketing-instagram.service';
-import { ScheduleMarketingPostInput, ScheduleMarketingPostItemInput } from './schedule-marketing-post-input';
+import {
+  ScheduleMarketingPostInput,
+  ScheduleMarketingPostItemInput,
+  ScheduleMarketingPostsBatchInput,
+} from './schedule-marketing-post-input';
 import {
   InstagramPostOptions,
   MarketingScheduledPost,
@@ -21,6 +25,9 @@ import {
   MARKETING_SCENES_REPOSITORY,
   IMarketingScheduledPostsRepository,
   MARKETING_SCHEDULED_POSTS_REPOSITORY,
+  EImageReelStatus,
+  IMarketingImageReelsRepository,
+  MARKETING_IMAGE_REELS_REPOSITORY,
 } from '../../../shared';
 import { MarketingBrandingService } from '../../branding/marketing-branding.service';
 
@@ -38,6 +45,9 @@ function checkCaptionLimits(caption: string): void {
     throw new BadRequestException(`Instagram allows at most ${MAX_MENTIONS} @mentions in a caption.`);
   }
 }
+
+/** Posts one batch request may schedule. */
+const MAX_BATCH_POSTS = 20;
 
 const username = (value: string) => value.trim().replace(/^@/, '').toLowerCase();
 
@@ -86,6 +96,7 @@ export class MarketingPublishingService {
     private readonly instagram: MarketingInstagramService,
     private readonly branding: MarketingBrandingService,
     @InjectPinoLogger(MarketingPublishingService.name) private readonly logger: PinoLogger,
+    @Inject(MARKETING_IMAGE_REELS_REPOSITORY) private readonly imageReels: IMarketingImageReelsRepository,
   ) {}
 
   async list(userId: string): Promise<MarketingScheduledPost[]> {
@@ -93,15 +104,73 @@ export class MarketingPublishingService {
   }
 
   async schedule(userId: string, input: ScheduleMarketingPostInput): Promise<MarketingScheduledPost> {
+    // As before: the time and caption are checked first, then the connection, then the media.
+    return this.posts.create(await this.preparePost(userId, input, () => this.requireInstagram(userId)));
+  }
+
+  /**
+   * Several posts at once, each with its own time (and caption, or the shared one) — e.g. the Reels made from photos +
+   * audio, one a day. Every post is checked before any is created; if saving one fails, the ones already saved are
+   * cancelled, so a batch is scheduled whole or not at all.
+   */
+  async scheduleBatch(userId: string, input: ScheduleMarketingPostsBatchInput): Promise<MarketingScheduledPost[]> {
+    if (!input.posts?.length) throw new BadRequestException('Choose at least one post to schedule.');
+    if (input.posts.length > MAX_BATCH_POSTS) {
+      throw new BadRequestException(`Schedule up to ${MAX_BATCH_POSTS} posts at a time.`);
+    }
+    const keys = input.posts.map((p) => `${p.sourceType}:${p.sourceId}:${p.mediaType}:${p.sourceIndex ?? ''}`);
+    if (new Set(keys).size !== keys.length)
+      throw new BadRequestException('The same photo or video is in the list twice.');
+    await this.requireInstagram(userId);
+    const prepared: Omit<MarketingScheduledPost, 'id'>[] = [];
+    for (const [i, post] of input.posts.entries()) {
+      try {
+        prepared.push(
+          await this.preparePost(userId, {
+            ...post,
+            caption: post.caption ?? input.caption ?? '',
+            options: input.options,
+          }),
+        );
+      } catch (err) {
+        if (err instanceof BadRequestException || err instanceof NotFoundException) {
+          throw new BadRequestException(`Post ${i + 1}: ${err.message}`);
+        }
+        throw err;
+      }
+    }
+    const created: MarketingScheduledPost[] = [];
+    try {
+      for (const post of prepared) created.push(await this.posts.create(post));
+    } catch (err) {
+      for (const post of created) await this.posts.cancelForUser(post.id, userId).catch(() => false);
+      throw err;
+    }
+    return created;
+  }
+
+  private async requireInstagram(userId: string): Promise<void> {
+    if (!(await this.instagram.status(userId)).connected) {
+      throw new ConflictException('Connect your Instagram account before scheduling a post.');
+    }
+  }
+
+  /**
+   * One post, checked (time, caption limits, every photo / video ready and still stored), ready to save.
+   * `beforeMedia` runs between the caption and the media checks.
+   */
+  private async preparePost(
+    userId: string,
+    input: ScheduleMarketingPostInput,
+    beforeMedia?: () => Promise<void>,
+  ): Promise<Omit<MarketingScheduledPost, 'id'>> {
     const scheduledAt = new Date(input.scheduledAt);
     if (!Number.isFinite(scheduledAt.getTime()) || scheduledAt.getTime() <= Date.now()) {
       throw new BadRequestException('Choose a time in the future.');
     }
     const caption = input.caption.trim();
     checkCaptionLimits(caption);
-    if (!(await this.instagram.status(userId)).connected) {
-      throw new ConflictException('Connect your Instagram account before scheduling a post.');
-    }
+    await beforeMedia?.();
 
     const requested = input.items?.length ? input.items : [input];
     if (requested.length > 10) throw new BadRequestException('A carousel can have at most 10 photos or videos.');
@@ -131,7 +200,7 @@ export class MarketingPublishingService {
     const first = items[0];
     const carousel = items.length > 1;
     const mediaType: MarketingScheduledPost['mediaType'] = carousel ? 'CAROUSEL' : first.mediaType;
-    return this.posts.create({
+    return {
       userId,
       sourceType: first.sourceType,
       sourceId: first.sourceId,
@@ -148,7 +217,7 @@ export class MarketingPublishingService {
       error: null,
       warning: null,
       publishedAt: null,
-    });
+    };
   }
 
   /** Places to tag on a post (Instagram location). */
@@ -269,6 +338,16 @@ export class MarketingPublishingService {
         throw new BadRequestException('This campaign image is not ready to publish.');
       }
       return { assetKey: scene.imageKey, title: `${campaign.title} · Image ${scene.index + 1}` };
+    }
+
+    if (input.sourceType === 'imageReel') {
+      if (input.mediaType !== 'REEL') throw new BadRequestException('A reel made from photos is posted as a reel.');
+      const reel = await this.imageReels.findForUser(input.sourceId, userId);
+      if (!reel) throw new NotFoundException('Reel not found.');
+      if (reel.status !== EImageReelStatus.Ready || !reel.videoKey) {
+        throw new BadRequestException('This reel is not ready to publish.');
+      }
+      return { assetKey: reel.videoKey, title: reel.title };
     }
 
     if (input.mediaType !== 'IMAGE')

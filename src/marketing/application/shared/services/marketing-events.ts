@@ -63,6 +63,17 @@ export class MarketingEvents {
     });
   }
 
+  /** Photo Reels changed (`refresh`: refetch) or their render ticked (`job`, patched in place). */
+  imageReels(userId: string, reelIds: string[], refresh: boolean, job?: KaggleJobStatusView): Promise<void> {
+    return this.notifier.notifyUser(userId, {
+      type: 'marketingImageReelsUpdated',
+      reels: reelIds.map((id) => ({ id })),
+      ...(job ? { job: customerJob(job) } : {}),
+      refresh,
+      timestamp: new Date().toISOString(),
+    });
+  }
+
   brand(userId: string): Promise<void> {
     return this.notifier.notifyUser(userId, { type: 'marketingBrandUpdated', timestamp: new Date().toISOString() });
   }

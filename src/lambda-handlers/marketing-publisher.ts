@@ -4,7 +4,7 @@ import { loadAppSettings } from '@shared-libs';
 import { Context, Handler } from 'aws-lambda';
 
 import { AppModule } from '../app.module';
-import { MarketingPublishingService, MarketingRenderService } from '../marketing';
+import { MarketingImageReelsService, MarketingPublishingService, MarketingRenderService } from '../marketing';
 
 let cachedApp: INestApplicationContext;
 
@@ -27,5 +27,12 @@ export const handler: Handler = async (
     .get(MarketingRenderService)
     .keepReady()
     .catch((err: Error) => console.warn('Always ready: check failed', err.message));
+  if (new Date().getUTCMinutes() === 17) {
+    // Hourly: photo-Reel uploads never finished, Reels that failed long ago.
+    await app
+      .get(MarketingImageReelsService)
+      .cleanup()
+      .catch((err: Error) => console.warn('Photo reels: cleanup failed', err.message));
+  }
   return app.get(MarketingPublishingService).publishDuePosts();
 };

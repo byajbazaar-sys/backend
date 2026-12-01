@@ -58,4 +58,13 @@ export class MarketingWorkerEventModel {
   @Min(0, { each: true })
   @Max(4, { each: true })
   failedImages?: number[];
+  /** Photo Reels: the Reel a reelProgress / reelDone / reelFailed event is about. */
+  @ApiPropertyOptional() @IsOptional() @IsUUID() reelId?: string;
+  @ApiPropertyOptional() @IsOptional() @IsNumber() @Min(0) @Max(3600) durationSeconds?: number;
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsUUID('all', { each: true })
+  failedReels?: string[];
 }

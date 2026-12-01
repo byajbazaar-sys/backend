@@ -1,8 +1,11 @@
 import { MarketingPostStatus } from './marketing-post-status';
 
 /** One photo or video inside a carousel post (in posting order). */
+/** Where a post's photo / video comes from: a campaign, a photoshoot, or a Reel made from photos + audio. */
+export type MarketingPostSourceType = 'campaign' | 'photoshoot' | 'imageReel';
+
 export interface MarketingScheduledPostItem {
-  sourceType: 'campaign' | 'photoshoot';
+  sourceType: MarketingPostSourceType;
   sourceId: string;
   sourceIndex: number | null;
   mediaType: 'IMAGE' | 'REEL';
@@ -51,7 +54,7 @@ export interface MarketingScheduledPost {
   userId: string;
   /** CAROUSEL: 2–10 photos / videos in `items`; the source fields then describe the first one. */
   mediaType: 'IMAGE' | 'REEL' | 'CAROUSEL';
-  sourceType: 'campaign' | 'photoshoot';
+  sourceType: MarketingPostSourceType;
   sourceId: string;
   sourceIndex?: number | null;
   sourceTitle: string;

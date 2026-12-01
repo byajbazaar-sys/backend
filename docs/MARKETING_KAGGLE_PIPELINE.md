@@ -13,6 +13,7 @@
 6. [The video notebook](#6-the-video-notebook)
    - [6a. The voice notebook](#6a-the-voice-notebook-voiceovers)
    - [6b. The fast video notebook](#6b-the-fast-video-notebook-fast-render)
+   - [6c. Photo reels](#6c-photo-reels-photos--uploaded-audio)
 7. [Warm workers](#7-warm-workers)
 8. [The model cache dataset](#8-the-model-cache-dataset)
    - [8a. Colab Enterprise accounts](#8a-colab-enterprise-accounts)
@@ -661,6 +662,53 @@ need no data exchange. Check the "step x/y" timestamps on the first fast runs.
 
 **Model cache:** TI2V-5B (10 GB) and its VAE (1.4 GB) joined the per-account dataset, so its slug changed and every
 account rebuilds its cache once.
+
+## 6c. Photo reels (photos + uploaded audio)
+
+The jeweller picks finished marketing photos (campaign scene images, photoshoot photos), uploads an audio track and
+gets Instagram Reels: **one Reel per photo** (each as long as they choose, 3–90 s) or **one slideshow** (each photo on
+screen 1–15 s, 2–20 photos, 3–90 s in all). Code: `features/image-reels`, `kaggle/utils/image-reel-worker.notebook.ts`.
+
+**The audio track.** The file never goes through the API in a JSON body:
+
+1. `POST /marketing/audio-tracks` — name, type, size and `rightsConfirmed: true` (the jeweller confirms they may use
+   the audio; this is their own or licensed audio, not Instagram's music catalog). Returns a signed PUT URL.
+2. The app PUTs the file straight to the marketing bucket (`audio-tracks/{user}/{track}/track.{ext}`, private: signed
+   URLs only, never the media CDN). The bucket needs a CORS rule that allows `PUT` from the web app's origin.
+3. `POST /marketing/audio-tracks/{id}/confirm` — the API reads the stored file's own bytes (`shared/utils/audio-probe.ts`):
+   MP3, M4A/MP4 (must have a sound track), AAC, WAV, OGG/Opus or FLAC, at most 20 MB, 3 s to 10 minutes. A file that fails is
+   deleted with its track and the error names the problem.
+
+If the direct upload is blocked (no bucket CORS), the app falls back to `PUT …/{id}/content` (base64, files up to 4 MB),
+which stores the file with the same signed URL and checks it the same way. Tracks are kept for later Reels (20 per
+user); one that Reels are being made with cannot be deleted.
+
+**Making the Reels.** `POST /marketing/image-reels` checks everything first (photos finished and the user's, counts,
+lengths, the audio start inside the track), saves the Reels (`WAITING`) and queues **one `IMAGE_REEL` render job** for
+the request. It is CPU work (pipeline `cpu`): a warm worker takes it between GPU jobs without unloading its models (a
+worker speaking for ByajBazaar AI does not take it). The notebook, per Reel:
+
+- downloads the photos and the track (signed URLs) and reads the track's length with ffmpeg;
+- puts each photo **whole** (never cropped) on a 1080 × 1920 canvas filled with a blurred, darkened copy of itself;
+- encodes H.264 (30 fps, `-tune stillimage`) + AAC 48 kHz stereo, `+faststart`; a slideshow cross-fades (0.5 s, shorter
+  for short slides; plain cuts on an ffmpeg without `xfade`);
+- audio: starts at the chosen second, is cut to the Reel's length (`atrim` + `-t`), repeated when the rest of the track
+  is shorter, fades out over the last second;
+- checks the result (picture, sound, length within 0.75 s) and PUTs it to `image-reels/{user}/{reel}/reel-{ts}.mp4`.
+
+Each Reel is reported on its own (`reelDone` with its `reelId`, or `reelFailed` with the reason — a photo that cannot be
+read, audio that is gone); one failing never stops the others. The API marks a Reel `READY` only once its file is in
+storage, and removes whatever a failed one left. A job that fails or gives up fails every Reel not finished; a restarted
+job skips the finished ones. Failed Reels can be retried (`POST …/{id}/retry`).
+
+**Scheduling.** Ready Reels are a post source (`sourceType: 'imageReel'`, `mediaType: 'REEL'`) like campaign Reels, and
+`POST /marketing/instagram/posts/batch` schedules several separate posts, **each at its own time** (and caption, or a shared
+one). The whole batch is checked first; if saving fails half-way the saved ones are cancelled. Publishing is the usual
+Reel flow (container → processing checks → publish, failures recorded on the post). A Reel with an open post cannot be
+deleted.
+
+**Cleanup** (hourly, from the publisher cron): uploads never confirmed (after 24 h) and Reels that failed more than 14
+days ago, with their files.
 
 ## 7. Warm workers
 

@@ -25,4 +25,10 @@ export interface MarketingWorkerEvent {
   /** imageDone: the re-staged scene (a model scene shown as a product shot — kids' pieces, or no take kept the design). */
   scenePrompt?: string;
   failedImages?: number[];
+  /** Photo Reels: the Reel a reelProgress / reelDone / reelFailed event is about. */
+  reelId?: string;
+  /** reelDone: how long the finished Reel plays. */
+  durationSeconds?: number;
+  /** done: Reels of the job that could not be made. */
+  failedReels?: string[];
 }

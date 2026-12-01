@@ -10,4 +10,6 @@ export interface IMarketingFileStorage {
   removeAsync(path: string): Promise<boolean>;
   getUrlAsync(path: string): Promise<string>;
   generateUploadUrlAsync(path: string, mimeType: EAttachmentMimeType): Promise<string>;
+  /** Size in bytes of a stored file, or null when it is not there (read before downloading an upload). */
+  sizeAsync(path: string): Promise<number | null>;
 }

@@ -438,6 +438,7 @@ describe('the image notebook job', () => {
       none,
       none,
       { info: () => undefined, warn: () => undefined } as never,
+      none,
     );
     const job = (referenceImageKeys?: string[]) => ({
       id: 'j1',

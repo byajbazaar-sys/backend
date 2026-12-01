@@ -28,3 +28,5 @@ export * from './worker-session-payload';
 export * from './voiceover-settings';
 export * from './voiceover';
 export * from './reel-motion';
+export * from './marketing-audio-track';
+export * from './marketing-image-reel';

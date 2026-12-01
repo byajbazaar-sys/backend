@@ -120,6 +120,7 @@ function harness(options: { hfToken?: string } = {}) {
     { record: async (e: any) => void health.push({ action: e.action, data: e.data }) } as never,
     {} as never,
     { info: () => undefined, warn: () => undefined, error: () => undefined } as never,
+    {} as never, // photo reels (not used here)
   );
 
   /** A running warm session on acct-a with a video job in it. */

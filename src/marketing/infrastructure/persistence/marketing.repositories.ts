@@ -20,6 +20,7 @@ import {
   MarketingBrand,
   MarketingCampaign,
   MarketingScene,
+  MarketingPostSourceType,
   MarketingScheduledPost,
   RenderJob,
   DEFAULT_KAGGLE_SETTINGS,
@@ -211,7 +212,7 @@ export class MarketingScheduledPostsRepository implements IMarketingScheduledPos
 
   async hasOpenForSource(
     userId: string,
-    sourceType: 'campaign' | 'photoshoot',
+    sourceType: MarketingPostSourceType,
     sourceId: string,
     sourceIndex?: number,
   ): Promise<boolean> {
@@ -545,13 +546,15 @@ export class RenderJobsRepository extends MarketingRepositoryBase<RenderJobEntit
       ERenderJobKind.Campaign,
       ERenderJobKind.Logo,
       ERenderJobKind.Voice,
+      ERenderJobKind.ImageReel,
     ],
   ): Promise<RenderJob | null> {
+    // Work that needs no other models (CPU logo clips, photo Reels, the small voice model) goes first.
     const preferred =
       pipeline === 'image'
-        ? [ERenderJobKind.Images, ERenderJobKind.Logo, ERenderJobKind.Voice]
+        ? [ERenderJobKind.Images, ERenderJobKind.Logo, ERenderJobKind.Voice, ERenderJobKind.ImageReel]
         : pipeline === 'video' || pipeline === 'video-fast'
-          ? [ERenderJobKind.Campaign, ERenderJobKind.Logo, ERenderJobKind.Voice]
+          ? [ERenderJobKind.Campaign, ERenderJobKind.Logo, ERenderJobKind.Voice, ERenderJobKind.ImageReel]
           : [];
     const rows = returnedRows(
       await (

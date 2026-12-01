@@ -33,6 +33,8 @@ export interface RenderJobPayload {
   videoEngine?: 'detailed' | 'fast';
   /** VOICE jobs: the voiceover to speak. */
   voice?: { voiceoverId: string; outputKey: string };
+  /** IMAGE_REEL jobs: the Reels to make (photos + audio, ffmpeg on the CPU), and where each one's MP4 goes. */
+  imageReel?: { reels: { reelId: string; outputKey: string }[] };
   /** Clip keys already rendered and stored — skipped when the job continues in a new Kaggle session. */
   done?: string[];
   /**

@@ -23,6 +23,7 @@ import {
   MarketingInstagramConnectionResponseModel,
   MarketingScheduledPostResponseModel,
   ScheduleMarketingPostRequestModel,
+  ScheduleMarketingPostsBatchRequestModel,
 } from './models';
 import { CaptionView, MarketingCaptionService, MarketingInstagramService, MarketingPublishingService } from './service';
 
@@ -77,6 +78,20 @@ export class MarketingInstagramController {
     return plainToInstance(MarketingScheduledPostResponseModel, await this.publishing.schedule(identity.userId, body), {
       excludeExtraneousValues: true,
     });
+  }
+
+  @Post('posts/batch')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({ summary: 'Schedule several separate posts, each at its own time (all or none)' })
+  async schedulePosts(
+    @Identity() identity: IIdentity,
+    @Body() body: ScheduleMarketingPostsBatchRequestModel,
+  ): Promise<MarketingScheduledPostResponseModel[]> {
+    return plainToInstance(
+      MarketingScheduledPostResponseModel,
+      await this.publishing.scheduleBatch(identity.userId, body),
+      { excludeExtraneousValues: true },
+    );
   }
 
   @Post('caption')

@@ -15,6 +15,10 @@ export const MarketingKeys = {
     `voiceovers/${userId}/${voiceoverId}/sample.${ext}`,
   voiceAudio: (userId: string, voiceoverId: string) => `voiceovers/${userId}/${voiceoverId}/voice-${Date.now()}.mp3`,
   campaignPrefix: (userId: string, campaignId: string) => `campaigns/${userId}/${campaignId}/`,
+  /** An uploaded audio track (private: signed URLs only, never the media CDN). */
+  audioTrack: (userId: string, trackId: string, ext: string) => `audio-tracks/${userId}/${trackId}/track.${ext}`,
+  /** A Reel made from photos + audio. */
+  imageReelVideo: (userId: string, reelId: string) => `image-reels/${userId}/${reelId}/reel-${Date.now()}.mp4`,
 };
 
 /**

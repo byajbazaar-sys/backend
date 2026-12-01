@@ -102,7 +102,7 @@ export function notebookOf(kind: ERenderJobKind | string): KaggleNotebook {
 export function kindsOf(notebook: KaggleWorkNotebook): ERenderJobKind[] {
   if (notebook === 'image') return [ERenderJobKind.Images];
   if (notebook === 'voice') return [ERenderJobKind.Voice];
-  return [ERenderJobKind.Campaign, ERenderJobKind.Logo];
+  return [ERenderJobKind.Campaign, ERenderJobKind.Logo, ERenderJobKind.ImageReel];
 }
 
 /**
@@ -238,6 +238,10 @@ export function jobTarget(job: RenderJob): string {
   if (job.kind === ERenderJobKind.Worker) return 'Warm GPU worker';
   if (job.kind === ERenderJobKind.Logo) return 'Logo clip';
   if (job.kind === ERenderJobKind.Voice) return 'Voiceover';
+  if (job.kind === ERenderJobKind.ImageReel) {
+    const count = job.payload?.imageReel?.reels.length ?? 0;
+    return `Photo reels${count > 1 ? ` (${count})` : ''}`;
+  }
   const clips = job.payload?.clips ?? [];
   if (clips.length === 1) return `Campaign video · ${clips[0].key} clip`;
   return `Campaign video${clips.length ? ` (${clips.length} clips)` : ''}`;

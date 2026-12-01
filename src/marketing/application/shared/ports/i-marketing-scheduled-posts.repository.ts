@@ -1,4 +1,4 @@
-import { MarketingScheduledPost } from '../domain';
+import { MarketingPostSourceType, MarketingScheduledPost } from '../domain';
 export const MARKETING_SCHEDULED_POSTS_REPOSITORY = 'MARKETING_SCHEDULED_POSTS_REPOSITORY';
 
 export interface IMarketingScheduledPostsRepository {
@@ -9,7 +9,7 @@ export interface IMarketingScheduledPostsRepository {
   cancelForUser(id: string, userId: string): Promise<boolean>;
   hasOpenForSource(
     userId: string,
-    sourceType: 'campaign' | 'photoshoot',
+    sourceType: MarketingPostSourceType,
     sourceId: string,
     sourceIndex?: number,
   ): Promise<boolean>;

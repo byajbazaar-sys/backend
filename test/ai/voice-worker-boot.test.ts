@@ -232,6 +232,7 @@ function harness(kaggleStates: Record<string, 'queued' | 'running' | 'error' | '
     activity as never,
     none,
     logger as never,
+    {} as never, // photo reels (not used here)
   );
   /** Makes a session look `minutes` old. */
   const age = (id: string, minutes: number) => {

@@ -60,6 +60,10 @@ import {
   sceneClipKey,
   sceneIndexFromClipKey,
   MarketingStyle,
+  EImageReelStatus,
+  IMarketingImageReelsRepository,
+  MARKETING_IMAGE_REELS_REPOSITORY,
+  MarketingImageReel,
 } from '../../../shared';
 import {
   buildLogoImagePrompt,
@@ -94,6 +98,9 @@ import {
   WORKER_NOTEBOOK_VERSION,
   buildVoiceWorkerNotebook,
   VoiceNotebookJob,
+  buildImageReelNotebook,
+  ImageReelNotebookJob,
+  ImageReelNotebookSpec,
   modelCacheContents,
   modelsDatasetSlug,
   NotebookClip,
@@ -327,6 +334,7 @@ export class MarketingRenderService {
     @Inject(MARKETING_ACTIVITY_LOG) private readonly activity: IMarketingActivityLog,
     @Inject(MARKETING_VOICEOVERS_REPOSITORY) private readonly voiceovers: IMarketingVoiceoversRepository,
     @InjectPinoLogger(MarketingRenderService.name) private readonly logger: PinoLogger,
+    @Inject(MARKETING_IMAGE_REELS_REPOSITORY) private readonly imageReels: IMarketingImageReelsRepository,
   ) {}
 
   private lastNoCapacityAlert = 0;
@@ -650,6 +658,35 @@ export class MarketingRenderService {
       attempts: 0,
     });
     await this.events.voiceover(voiceover.userId, voiceoverId, false, kaggleJobStatus(job));
+    await this.scheduler.schedule({ step: 'dispatch' });
+    return job;
+  }
+
+  /**
+   * Queues Reels made from photos + audio (one job for the whole request: a worker makes them one after another on
+   * its CPU, in a minute or two). Each Reel's MP4 goes to its own new key.
+   */
+  async queueImageReels(userId: string, reels: MarketingImageReel[]): Promise<RenderJob> {
+    const job = await this.jobs.create({
+      kind: ERenderJobKind.ImageReel,
+      userId,
+      status: ERenderJobStatus.Waiting,
+      payload: {
+        clips: [],
+        imageReel: {
+          reels: reels.map((reel) => ({ reelId: reel.id, outputKey: MarketingKeys.imageReelVideo(userId, reel.id) })),
+        },
+      },
+      progress: 0,
+      stageMessage: 'Waiting for a free worker',
+      attempts: 0,
+    });
+    await this.events.imageReels(
+      userId,
+      reels.map((r) => r.id),
+      false,
+      kaggleJobStatus(job),
+    );
     await this.scheduler.schedule({ step: 'dispatch' });
     return job;
   }
@@ -1430,6 +1467,7 @@ export class MarketingRenderService {
   private pipelineOf(job: RenderJob): 'image' | 'video' | 'video-fast' | 'cpu' | 'voice' {
     if (job.kind === ERenderJobKind.Images) return 'image';
     if (job.kind === ERenderJobKind.Voice) return 'voice';
+    if (job.kind === ERenderJobKind.ImageReel) return 'cpu'; // ffmpeg only: the session keeps its models
     const gpuClips = job.payload.clips.filter((c) => c.key !== LOGO_CLIP_KEY);
     if (!gpuClips.length) return 'cpu';
     return job.payload.videoEngine === 'fast' ? 'video-fast' : 'video';
@@ -1560,7 +1598,12 @@ export class MarketingRenderService {
           ? buildImageWorkerNotebook(await this.imageNotebookJob(job))
           : job.kind === ERenderJobKind.Voice
             ? buildVoiceWorkerNotebook(await this.voiceNotebookJob(job))
-            : this.videoNotebook(job, await this.notebookJob(job, Math.max(1800, remaining - SESSION_MARGIN_SECONDS)));
+            : job.kind === ERenderJobKind.ImageReel
+              ? buildImageReelNotebook(await this.imageReelNotebookJob(job))
+              : this.videoNotebook(
+                  job,
+                  await this.notebookJob(job, Math.max(1800, remaining - SESSION_MARGIN_SECONDS)),
+                );
     } catch (err) {
       await this.failJob(job, `Could not start the GPU worker: ${(err as Error).message}`);
       return { pollSeconds: 1 };
@@ -1844,7 +1887,9 @@ export class MarketingRenderService {
           ? buildImageWorkerNotebook(await this.imageNotebookJob(job))
           : job.kind === ERenderJobKind.Voice
             ? buildVoiceWorkerNotebook(await this.voiceNotebookJob(job))
-            : this.videoNotebook(job, await this.notebookJob(job));
+            : job.kind === ERenderJobKind.ImageReel
+              ? buildImageReelNotebook(await this.imageReelNotebookJob(job))
+              : this.videoNotebook(job, await this.notebookJob(job));
     } catch (err) {
       // Our side (configuration, storage): no other account would do better.
       await this.failJob(job, `Could not start the GPU worker: ${(err as Error).message}`);
@@ -1857,7 +1902,9 @@ export class MarketingRenderService {
           ? { name: `byajbazaar-images-${slot}`, title: `ByajBazaar Images ${slot}` }
           : job.kind === ERenderJobKind.Voice
             ? { name: `byajbazaar-voice-${slot}`, title: `ByajBazaar Voice ${slot}` }
-            : { name: `byajbazaar-render-${slot}`, title: `ByajBazaar Render ${slot}` };
+            : job.kind === ERenderJobKind.ImageReel
+              ? { name: `byajbazaar-reels-${slot}`, title: `ByajBazaar Reels ${slot}` }
+              : { name: `byajbazaar-render-${slot}`, title: `ByajBazaar Render ${slot}` };
     let pushed: { ref: string };
     try {
       pushed = await this.pool.pushNotebook(workerId, kernel, notebook);
@@ -2049,6 +2096,52 @@ export class MarketingRenderService {
     };
   }
 
+  /**
+   * The Reels of an IMAGE_REEL job still to be made (a restarted job skips the finished ones), with signed URLs. A
+   * Reel whose photo or audio is gone fails on its own here; the others are made.
+   */
+  private async imageReelNotebookJob(job: RenderJob): Promise<ImageReelNotebookJob> {
+    const planned = job.payload.imageReel?.reels ?? [];
+    const rows = new Map((await this.imageReels.findByIds(planned.map((r) => r.reelId))).map((r) => [r.id, r]));
+    const specs: ImageReelNotebookSpec[] = [];
+    for (const { reelId, outputKey } of planned) {
+      const reel = rows.get(reelId);
+      if (!reel || (reel.status !== EImageReelStatus.Waiting && reel.status !== EImageReelStatus.Rendering)) continue;
+      const photoUrls = await Promise.all(reel.photos.map((p) => this.storage.getUrlAsync(p.imageKey)));
+      const audioUrl = await this.storage.getUrlAsync(reel.audioKey);
+      if (photoUrls.some((url) => !url) || !audioUrl) {
+        await this.imageReelFailed(
+          job,
+          reelId,
+          !audioUrl ? 'The audio track is no longer available' : 'A photo in this reel is no longer available',
+        );
+        continue;
+      }
+      specs.push({
+        reelId,
+        title: reel.title,
+        mode: reel.mode,
+        photoUrls,
+        audioUrl,
+        audioStartSeconds: reel.audioStartSeconds,
+        secondsPerPhoto: reel.secondsPerPhoto,
+        durationSeconds: reel.durationSeconds,
+        uploadUrl: await this.storage.generateUploadUrlAsync(outputKey, EAttachmentMimeType.VideoMp4),
+      });
+    }
+    if (!specs.length) throw new Error('None of the reels of this job can be made any more');
+    for (const spec of specs) {
+      await this.imageReels.update(spec.reelId, { status: EImageReelStatus.Rendering, error: null });
+    }
+    return {
+      jobId: job.id,
+      token: signMarketingWorkerToken(job.id),
+      wsUrl: this.config.websocketUrl,
+      apiBaseUrl: this.config.publicApiBaseUrl,
+      reels: specs,
+    };
+  }
+
   /** URL of a still's product mask, or undefined for stills made before masks existed (their clips skip the lock). */
   private async productMaskUrl(imageKey: string): Promise<string | undefined> {
     const key = productMaskKey(imageKey);
@@ -2146,6 +2239,7 @@ export class MarketingRenderService {
 
     if (job.kind === ERenderJobKind.Images) return this.handleImageWorkerEvent(job, event);
     if (job.kind === ERenderJobKind.Voice) return this.handleVoiceEvent(job, event);
+    if (job.kind === ERenderJobKind.ImageReel) return this.handleImageReelEvent(job, event);
 
     if (event.status === 'failed') {
       await this.failJob(job, event.message || 'Rendering failed');
@@ -2231,6 +2325,81 @@ export class MarketingRenderService {
     });
     if (job.workerId) await this.accounts.recordOutcome(job.workerId, 'completed');
     await this.events.voiceover(voiceover.userId, voiceover.id, true);
+  }
+
+  /** Photo Reels: each Reel is delivered (reelDone) or failed (reelFailed) on its own; `completed` ends the job. */
+  private async handleImageReelEvent(job: RenderJob, event: MarketingWorkerEvent): Promise<boolean> {
+    if (event.status === 'failed') {
+      await this.failJob(job, event.message || 'Making the reels failed');
+      await this.scheduler.schedule({ step: 'dispatch' });
+      return true;
+    }
+    if (event.stage === 'reelDone' && event.reelId) await this.imageReelDone(job, event.reelId);
+    if (event.stage === 'reelFailed' && event.reelId) {
+      await this.imageReelFailed(job, event.reelId, event.message || 'This reel could not be made');
+    }
+    if (event.status === 'completed') {
+      // A Reel the worker never reported on did not get made.
+      await this.failOpenImageReels(job, 'This reel could not be made');
+      if (job.workerId) await this.accounts.recordOutcome(job.workerId, 'completed');
+      await this.jobs.update(job.id, {
+        status: ERenderJobStatus.Done,
+        progress: 100,
+        stageMessage: (event.message || 'Reels ready').slice(0, 250),
+        finishedAt: new Date(),
+      });
+      await this.scheduler.schedule({ step: 'dispatch' });
+      return true;
+    }
+    const progress = Math.max(job.progress ?? 0, Math.min(99, Math.round(Number(event.progress) || 0)));
+    const live = await this.jobs.updateIfBusy(job.id, {
+      status: ERenderJobStatus.Running,
+      progress,
+      stageMessage: (event.message || job.stageMessage || 'Making your reels').slice(0, 250),
+    });
+    if (live) await this.reportJobProgress(job, progress, event.message, ECampaignStatus.Rendering);
+    return true;
+  }
+
+  /** A Reel's MP4 arrived: checked in storage, then the Reel is ready (an earlier video of it is replaced). */
+  private async imageReelDone(job: RenderJob, reelId: string): Promise<void> {
+    const planned = job.payload.imageReel?.reels.find((r) => r.reelId === reelId);
+    const reel = planned ? await this.imageReels.findById(reelId) : null;
+    if (!planned || !reel) return;
+    if (!(await this.storage.existsAsync(planned.outputKey))) {
+      await this.imageReelFailed(job, reelId, 'The finished reel did not arrive — please try again');
+      return;
+    }
+    if (reel.videoKey && reel.videoKey !== planned.outputKey) await this.removeQuietly(reel.videoKey);
+    await this.imageReels.update(reelId, {
+      status: EImageReelStatus.Ready,
+      videoKey: planned.outputKey,
+      progress: 100,
+      error: null,
+    });
+    if (job.userId) await this.events.imageReels(job.userId, [reelId], true);
+  }
+
+  /** One Reel failed: its half-uploaded file (if any) is removed. */
+  private async imageReelFailed(job: RenderJob, reelId: string, message: string): Promise<void> {
+    const planned = job.payload.imageReel?.reels.find((r) => r.reelId === reelId);
+    const reel = planned ? await this.imageReels.findById(reelId) : null;
+    if (!planned || !reel || reel.status === EImageReelStatus.Ready) return;
+    this.logger.warn({ jobId: job.id, reelId, message }, 'Photo reel failed');
+    await this.removeQuietly(planned.outputKey);
+    await this.imageReels.update(reelId, { status: EImageReelStatus.Failed, error: message.slice(0, 500) });
+    if (job.userId) await this.events.imageReels(job.userId, [reelId], true);
+  }
+
+  /** Every Reel of the job not finished yet fails with `message`. */
+  private async failOpenImageReels(job: RenderJob, message: string): Promise<void> {
+    const planned = job.payload.imageReel?.reels ?? [];
+    const rows = await this.imageReels.findByIds(planned.map((r) => r.reelId));
+    for (const reel of rows) {
+      if (reel.status === EImageReelStatus.Waiting || reel.status === EImageReelStatus.Rendering) {
+        await this.imageReelFailed(job, reel.id, message);
+      }
+    }
   }
 
   private async handleImageWorkerEvent(job: RenderJob, event: MarketingWorkerEvent): Promise<boolean> {
@@ -2858,6 +3027,10 @@ export class MarketingRenderService {
       await this.finishImageJob(job, false);
       return;
     }
+    if (job.kind === ERenderJobKind.ImageReel) {
+      await this.failOpenImageReels(job, message);
+      return;
+    }
     if (job.kind === ERenderJobKind.Voice) {
       const voiceoverId = job.payload.voice?.voiceoverId;
       const voiceover = voiceoverId ? await this.voiceovers.findById(voiceoverId) : null;
@@ -2931,6 +3104,8 @@ export class MarketingRenderService {
     if (photoshootId && job.userId) await this.events.photoshootJob(job.userId, photoshootId, snapshot);
     const voiceoverId = job.payload.voice?.voiceoverId;
     if (voiceoverId && job.userId) await this.events.voiceover(job.userId, voiceoverId, false, snapshot);
+    const reelIds = job.payload.imageReel?.reels.map((r) => r.reelId);
+    if (reelIds?.length && job.userId) await this.events.imageReels(job.userId, reelIds, false, snapshot);
     if (!job.campaignId) return;
     const campaign = await this.campaigns.findById(job.campaignId);
     if (!campaign) return;

@@ -5,3 +5,4 @@ export * from './photoshoots';
 export * from './queue';
 export * from './voiceovers';
 export * from './branding';
+export * from './image-reels';

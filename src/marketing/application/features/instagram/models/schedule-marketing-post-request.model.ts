@@ -24,9 +24,12 @@ const USERNAME = /^[A-Za-z0-9._]{1,30}$/;
 
 /** One library photo or video. */
 export class ScheduleMarketingPostItemModel {
-  @ApiProperty({ enum: ['campaign', 'photoshoot'] })
-  @IsIn(['campaign', 'photoshoot'])
-  sourceType: 'campaign' | 'photoshoot';
+  @ApiProperty({
+    enum: ['campaign', 'photoshoot', 'imageReel'],
+    description: 'imageReel: a Reel made from photos + audio',
+  })
+  @IsIn(['campaign', 'photoshoot', 'imageReel'])
+  sourceType: 'campaign' | 'photoshoot' | 'imageReel';
 
   @ApiProperty()
   @IsUUID()
@@ -161,4 +164,40 @@ export class ScheduleMarketingPostRequestModel extends ScheduleMarketingPostItem
   @ApiProperty({ format: 'date-time' })
   @IsDateString()
   scheduledAt: string;
+}
+
+/** One post of a batch: its own time, and optionally its own caption. */
+export class ScheduleMarketingBatchPostModel extends ScheduleMarketingPostItemModel {
+  @ApiProperty({ format: 'date-time' })
+  @IsDateString()
+  scheduledAt: string;
+
+  @ApiPropertyOptional({ maxLength: 2200, description: 'Defaults to the batch caption' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2200)
+  caption?: string;
+}
+
+/** Separate posts (1–20), each at its own time — e.g. Reels made from photos + audio. */
+export class ScheduleMarketingPostsBatchRequestModel {
+  @ApiProperty({ type: [ScheduleMarketingBatchPostModel], minItems: 1, maxItems: 20 })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => ScheduleMarketingBatchPostModel)
+  posts: ScheduleMarketingBatchPostModel[];
+
+  @ApiPropertyOptional({ maxLength: 2200, description: 'For posts without their own caption' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(2200)
+  caption?: string;
+
+  @ApiPropertyOptional({ type: InstagramPostOptionsModel })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => InstagramPostOptionsModel)
+  options?: InstagramPostOptionsModel;
 }

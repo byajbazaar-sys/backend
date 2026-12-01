@@ -247,6 +247,49 @@ export class MarketingReelMotionEntity {
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt: Date;
 }
 
+/** Audio tracks uploaded for Reels made from photos (private; reused by later Reels). */
+@Entity('marketing_audio_tracks')
+@Index('IDX_marketing_audio_tracks_user', ['userId', 'createdAt'])
+export class MarketingAudioTrackEntity {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ type: 'uuid' }) userId: string;
+  @Column({ type: 'varchar', length: 255 }) name: string;
+  @Column({ type: 'varchar', length: 500 }) key: string;
+  @Column({ type: 'varchar', length: 10, nullable: true }) format: string | null;
+  @Column({ type: 'varchar', length: 40 }) mimeType: string;
+  @Column({ type: 'integer', nullable: true }) bytes: number | null;
+  @Column({ type: 'real', nullable: true }) durationSeconds: number | null;
+  @Column({ type: 'varchar', length: 20 }) status: string;
+  @Column({ type: 'timestamptz' }) rightsConfirmedAt: Date;
+  @Column({ type: 'timestamptz', nullable: true }) lastUsedAt: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt: Date;
+}
+
+/** Reels made from marketing photos + an uploaded audio track (one per photo, or a slideshow). */
+@Entity('marketing_image_reels')
+@Index('IDX_marketing_image_reels_user', ['userId', 'createdAt'])
+export class MarketingImageReelEntity {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ type: 'uuid' }) userId: string;
+  @Column({ type: 'uuid' }) batchId: string;
+  @Column({ type: 'varchar', length: 20 }) mode: string;
+  @Column({ type: 'varchar', length: 255 }) title: string;
+  @Column({ type: 'jsonb' }) photos: Record<string, unknown>[];
+  @Column({ type: 'uuid', nullable: true }) audioTrackId: string | null;
+  @Column({ type: 'varchar', length: 500 }) audioKey: string;
+  @Column({ type: 'varchar', length: 255 }) audioName: string;
+  @Column({ type: 'real', default: 0 }) audioStartSeconds: number;
+  @Column({ type: 'real' }) secondsPerPhoto: number;
+  @Column({ type: 'real' }) durationSeconds: number;
+  @Column({ type: 'varchar', length: 500, nullable: true }) videoKey: string | null;
+  @Column({ type: 'varchar', length: 20 }) status: string;
+  @Column({ type: 'smallint', default: 0 }) progress: number;
+  @Column({ type: 'text', nullable: true }) error: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt: Date;
+}
+
 export const MARKETING_ENTITY_CLASSES = [
   MarketingCampaignEntity,
   MarketingSceneEntity,
@@ -261,4 +304,6 @@ export const MARKETING_ENTITY_CLASSES = [
   MarketingSettingEntity,
   MarketingVoiceoverEntity,
   MarketingReelMotionEntity,
+  MarketingAudioTrackEntity,
+  MarketingImageReelEntity,
 ];

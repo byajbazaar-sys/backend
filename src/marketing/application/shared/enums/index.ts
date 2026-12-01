@@ -17,3 +17,4 @@ export * from './photoshoot-setting';
 export * from './photoshoot.model';
 export * from './voice-languages';
 export * from './reel-motion';
+export * from './image-reel';

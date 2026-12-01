@@ -227,6 +227,7 @@ describe('reel motion: what the render job carries', () => {
       none,
       none,
       { info: () => undefined, warn: () => undefined } as never,
+      none,
     );
     return { svc, created, kind: ERenderJobKind.Campaign };
   }
