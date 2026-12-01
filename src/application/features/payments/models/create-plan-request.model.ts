@@ -16,6 +16,17 @@ export class CreatePlanRequestModel {
   price!: number;
 
   @Expose()
+  @ApiPropertyOptional({
+    example: 15999,
+    nullable: true,
+    description: 'Crossed-out "was" price shown next to the price on the website and apps. null removes it.',
+  })
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  listPrice?: number | null;
+
+  @Expose()
   @ApiPropertyOptional({ example: 'INR', default: 'INR' })
   @IsOptional()
   @IsString()

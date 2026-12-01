@@ -4,6 +4,7 @@ import {
   ApplyCouponResponseModel,
   CancelSubscriptionRequestModel,
   CheckoutPlanResponseModel,
+  PublicPricingResponseModel,
   CreateSubscriptionRequestModel,
   CreateSubscriptionResponseModel,
   PaymentResponseModel,
@@ -15,6 +16,8 @@ export const PAYMENTS_SERVICE = 'PAYMENTS_SERVICE';
 export interface IPaymentsService {
   hasActiveSubscription(userId: string): Promise<boolean>;
   hasAppAccess(userId: string): Promise<boolean>;
+  /** Current monthly / yearly prices for the public website and apps. */
+  getPublicPricing(): Promise<PublicPricingResponseModel>;
   listCheckoutPlans(): Promise<CheckoutPlanResponseModel[]>;
   createSubscription(
     userId: string,

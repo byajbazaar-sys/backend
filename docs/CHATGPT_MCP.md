@@ -65,6 +65,8 @@ everything is still a preview until confirmed.
 | `customers:write` | customers · edit | Previews of new customers |
 | `loans:read` | loans · view | Loans, dues, deposits |
 | `loans:write` | loans · edit | Previews of loans, payments, deposits |
+| `billing:read` | billing · view | Find and open sales bills (print / PDF / WhatsApp links) |
+| `billing:write` | billing · edit | Previews of new bills and bill changes |
 | `marketing:read` | marketing · view | AI photos / reels, Instagram posts, music tracks, captions |
 | `marketing:write` | marketing · edit | Previews of AI photoshoots / reels, scheduling and cancelling Instagram posts |
 | `reports:read` | reports · view | Business overview |
@@ -91,6 +93,9 @@ The in-app assistant's tools (`src/ai/application/tools`), opted in by `src/ai/m
 | `knowledge_search` | any | Only when the knowledge index is set up. |
 | `confirm_action`, `cancel_action` | the write scope of the preview | MCP only. The **only** tool that saves anything. |
 | `account_profile` | any | Which shop and person (ChatGPT's `openai/profile` tool). |
+| `bills_search`, `bills_get` | billing:read | MCP only. Bills by customer / mobile / number / dates; one bill with lines, totals and `url`, `printUrl`, `pdfUrl`, `whatsappUrl` (the bill screen's `?print=1`, `?download=1`, `?whatsapp=1`). |
+| `bills_create` | billing:write | MCP only, preview. Stock items priced like the POS: net weight × the rate per gram the user gives + the item's making charge by its mode (fixed, % of metal value, per piece, per gram), or a given / tag price. Never guesses a rate or payment mode (asks). GST and totals by `sales-bills/utils/bill-totals.util.ts`, the billing service's own rules. Saving marks the items sold. |
+| `bills_update` | billing:write | MCP only, preview. Customer details, payment mode, amount received, discount, a line's price / rate / quantity; total recalculated. No adding / removing lines, no cancel / delete (that restores stock — done in the app). Bill history channel `chatgpt`. |
 | `marketing_library`, `marketing_posts`, `marketing_music_tracks`, `marketing_caption_write` | marketing:read | MCP only. Finished photos / reels with the `ref` to schedule, posts + Instagram status, tracks, AI captions (nothing saved). |
 | `marketing_photoshoot_create`, `marketing_reel_create` | marketing:write | MCP only, preview. Start from stock items (id or SKU, 1–5). |
 | `marketing_post_schedule` | marketing:write | MCP only, preview. 1–10 posts at their own times (or one carousel), optional `music` (every post becomes a reel). Checked again on confirm (media, track, Instagram connection). |

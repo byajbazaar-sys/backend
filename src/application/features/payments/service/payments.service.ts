@@ -28,6 +28,7 @@ import {
   ApplyCouponResponseModel,
   CancelSubscriptionRequestModel,
   CheckoutPlanResponseModel,
+  PublicPricingResponseModel,
   CreateSubscriptionRequestModel,
   CreateSubscriptionResponseModel,
   PaymentResponseModel,
@@ -107,6 +108,22 @@ export class PaymentsService implements IPaymentsService {
     const user = userId === shopOrUserId ? shop : await this.usersRepo.findById(userId);
     if (!user) return false;
     return user.userType === EUserType.Admin || isTrialActive(user, TRIAL_DAYS);
+  }
+
+  async getPublicPricing(): Promise<PublicPricingResponseModel> {
+    const plans = await this.plansRepo.findActiveCheckoutPlans();
+    const price = (interval: 'monthly' | 'yearly') => {
+      // Cheapest active plan of the interval (admins keep one active per interval).
+      const plan = plans.find((p) => p.interval?.trim().toLowerCase() === interval);
+      return plan
+        ? { price: Number(plan.price), listPrice: plan.listPrice ?? null, currency: plan.currency || 'INR' }
+        : null;
+    };
+    return plainToInstance(
+      PublicPricingResponseModel,
+      { trialDays: TRIAL_DAYS, monthly: price('monthly'), yearly: price('yearly') },
+      { excludeExtraneousValues: true },
+    );
   }
 
   async listCheckoutPlans(): Promise<CheckoutPlanResponseModel[]> {

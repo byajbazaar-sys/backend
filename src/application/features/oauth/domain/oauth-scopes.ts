@@ -49,6 +49,21 @@ export const OAUTH_SCOPES: readonly OAuthScope[] = [
       'Prepare new loans, interest or principal payments and deposits. Each one is saved only after you confirm it.',
   },
   {
+    id: 'billing:read',
+    module: 'billing',
+    level: 'view',
+    title: 'View sales bills',
+    description: 'Find and open your sales bills, with links to print, download or share them.',
+  },
+  {
+    id: 'billing:write',
+    module: 'billing',
+    level: 'edit',
+    title: 'Make and edit sales bills',
+    description:
+      'Prepare new bills from your stock (priced with the rate you give) and changes to bills. Each one is saved only after you confirm it.',
+  },
+  {
     id: 'marketing:read',
     module: 'marketing',
     level: 'view',

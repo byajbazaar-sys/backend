@@ -18,6 +18,8 @@
               "customers:write",
               "loans:read",
               "loans:write",
+              "billing:read",
+              "billing:write",
               "marketing:read",
               "marketing:write",
               "reports:read"

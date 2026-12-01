@@ -19,6 +19,7 @@ export class PlansRepository implements IPlansRepository {
       {
         ...entity,
         price: Number(entity.price),
+        listPrice: entity.listPrice === null || entity.listPrice === undefined ? null : Number(entity.listPrice),
       },
       { excludeExtraneousValues: true },
     );
@@ -72,10 +73,20 @@ export class PlansRepository implements IPlansRepository {
       .map((entity) => this.mapEntity(entity));
   }
 
+  async deactivateOtherActive(interval: string, keepId: string): Promise<void> {
+    await this.planRepo
+      .createQueryBuilder()
+      .update(PlanEntity)
+      .set({ active: false })
+      .where('active = true AND interval = :interval AND id != :keepId', { interval, keepId })
+      .execute();
+  }
+
   async insert(data: Plan): Promise<Plan> {
     const entity = this.planRepo.create({
       name: data.name,
       price: data.price,
+      listPrice: data.listPrice ?? null,
       currency: data.currency,
       interval: data.interval,
       intervalCount: data.intervalCount,
@@ -90,6 +101,7 @@ export class PlansRepository implements IPlansRepository {
     const updateData: UpdatePlanEntityInput = {};
     if (data.name !== undefined) updateData.name = data.name;
     if (data.price !== undefined) updateData.price = data.price;
+    if (data.listPrice !== undefined) updateData.listPrice = data.listPrice;
     if (data.currency !== undefined) updateData.currency = data.currency;
     if (data.interval !== undefined) updateData.interval = data.interval;
     if (data.intervalCount !== undefined) updateData.intervalCount = data.intervalCount;

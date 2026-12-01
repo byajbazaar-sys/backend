@@ -43,6 +43,12 @@ export function appNavigateTool(): AiReadTool<z.infer<typeof navigateInput>> {
     intent: EAiIntent.Navigate,
     description:
       'Offer a button that opens a screen of the app (e.g. "open loans", "dues kahan dekhu", "naya loan", "team add karna hai"). Use it for anything you cannot do yourself: customers, loans, payments, deposits, bills, orders, team. To print labels for items use labels_print.',
+    mcpDescription:
+      'Returns a link to one screen of the ByajBazaar web app for the connected shop (for example Loans, Dues, ' +
+      'Bills, Orders, Team members or Plan & billing), chosen from a fixed list. Use it only when the user asks to ' +
+      'open or find a ByajBazaar screen, or for a task these tools do not cover such as billing, orders or team ' +
+      'settings. It changes nothing; the user may need to sign in, and only screens their role in the shop can view ' +
+      'are returned.',
     input: navigateInput,
     output: z.object({ path: z.string(), label: z.string() }),
     permission: { module: null, level: 'view' },

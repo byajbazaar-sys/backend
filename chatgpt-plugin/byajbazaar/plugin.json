@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "byajbazaar",
-  "version": "1.0.0",
-  "description": "Run an Indian jewellery shop from ChatGPT with ByajBazaar: stock, barcode labels, customers, gold and silver loans (girvi), dues and deposits, and marketing — AI photos and reels of your jewellery scheduled on your Instagram.",
+  "version": "1.1.0",
+  "description": "Run an Indian jewellery shop from ChatGPT with ByajBazaar: stock, barcode labels, sales bills, customers, gold and silver loans (girvi), dues and deposits, and marketing — AI photos and reels of your jewellery scheduled on your Instagram.",
   "author": {
     "name": "ByajBazaar",
     "url": "https://www.byajbazaar.com"
@@ -16,6 +16,8 @@
     "pawn",
     "inventory",
     "stock",
+    "billing",
+    "gst invoice",
     "barcode labels",
     "instagram",
     "marketing",
@@ -28,11 +30,12 @@
       "interface": {
         "displayName": "ByajBazaar",
         "shortDescription": "Jewellery shop & girvi manager",
-        "longDescription": "ByajBazaar is shop software for Indian jewellers. Connect your ByajBazaar shop to ask in plain English, Hindi or Hinglish:\n\n- Stock: find items by name, SKU, metal or purity, see stock totals, and print barcode labels on your label printer.\n- Customers, girvi (gold and silver loans), dues and deposits: look up loans and balances, and prepare new customers, loans, payments and deposits.\n- Marketing: see the AI photos and reels made of your jewellery, start new AI photoshoots and reels from stock items, write Instagram captions, and schedule posts on your connected Instagram account — optionally with your own music.\n\nYou choose the shop and the permissions when you connect, and ByajBazaar never gives more than your role in that shop allows. Every change — a new item, a loan, a payment, a scheduled post — is shown as a preview first and is saved only after you confirm it in the chat.\n\nIntended for jewellery shop owners and their staff who use ByajBazaar. A ByajBazaar account and an active shop plan are required. Instagram posting needs an Instagram professional account connected in ByajBazaar. Music must be audio you own or have the rights to; uploading tracks and connecting Instagram are done in the ByajBazaar app.",
+        "longDescription": "ByajBazaar is shop software for Indian jewellers. Connect your ByajBazaar shop to ask in plain English, Hindi or Hinglish:\n\n- Stock: find items by name, SKU, metal or purity, see stock totals, and print barcode labels on your label printer.\n- Sales bills: make a GST or informal bill for stock items, priced like your POS (net weight × the rate you give + the item's making charge), edit a bill's prices, discount or payment, and get links to print it, download the PDF or share it on WhatsApp.\n- Customers, girvi (gold and silver loans), dues and deposits: look up loans and balances, and prepare new customers, loans, payments and deposits.\n- Marketing: see the AI photos and reels made of your jewellery, start new AI photoshoots and reels from stock items, write Instagram captions, and schedule posts on your connected Instagram account — optionally with your own music.\n\nYou choose the shop and the permissions when you connect, and ByajBazaar never gives more than your role in that shop allows. Every change — a new item, a bill, a loan, a payment, a scheduled post — is shown as a preview first and is saved only after you confirm it in the chat.\n\nIntended for jewellery shop owners and their staff who use ByajBazaar. A ByajBazaar account and an active shop plan are required. Instagram posting needs an Instagram professional account connected in ByajBazaar. Music must be audio you own or have the rights to; uploading tracks and connecting Instagram are done in the ByajBazaar app.",
         "developerName": "ByajBazaar",
         "category": "Productivity",
         "capabilities": [
           "Search stock and print barcode labels",
+          "Make and edit GST sales bills, with print, PDF and WhatsApp links",
           "Look up customers, girvi loans, dues and deposits",
           "Prepare new stock items, customers, loans, payments and deposits",
           "Start AI photoshoots and reels of stock items",
@@ -46,7 +49,7 @@
         "defaultPrompt": [
           "Which girvi loans have unpaid interest this month?",
           "Schedule my newest jewellery photo on Instagram for tomorrow 7 pm with a Hinglish caption.",
-          "Print barcode labels for the items added to stock today."
+          "Make a bill for SKU AB-0012 at today's 22K rate of 7,200 per gram, paid by UPI."
         ],
         "brandColor": "#E07000",
         "brandColorDark": "#FFAD33",
@@ -82,10 +85,10 @@
               "expected_behavior": "Lists the test shop's loans with unpaid interest or principal, with customer names and amounts as ByajBazaar records them, and a link to open them in ByajBazaar. Does not invent amounts."
             },
             {
-              "description": "Print barcode labels for today's new stock",
-              "prompt": "Print barcode labels for the items added to stock today.",
-              "tools_triggered": "labels_print",
-              "expected_behavior": "Finds today's new items and returns a ByajBazaar label designer link (printUrl) with those items selected; nothing in the shop changes."
+              "description": "Make a GST bill for a stock item at the rate the user gives, after confirmation",
+              "prompt": "Make a bill for SKU AB-0012 at today's 22K rate of 7,200 per gram, paid by UPI.",
+              "tools_triggered": "bills_create, confirm_action",
+              "expected_behavior": "Shows a preview: the item at net weight × ₹7,200 plus its making charge, subtotal, CGST 1.5%, SGST 1.5% and grand total, payment UPI. After the user confirms, the bill is saved with its bill number and the reply gives links to print it, download the PDF and share it on WhatsApp. If no rate or payment mode is given, it asks instead of guessing."
             }
           ],
           "negative": [
@@ -104,11 +107,13 @@
           ]
         },
         "commerce": false,
-        "commerce_description": "The plugin does not sell products or take payments. It records the shop's own loans, payments and deposits only after the user confirms each one."
+        "commerce_description": "The plugin does not sell products or take payments. It records the shop's own bills, loans, payments and deposits only after the user confirms each one."
       },
       "publication": {
-        "countries": ["IN"],
-        "release_notes": "First public release: stock, labels, customers, girvi loans, dues, deposits, and marketing — AI photoshoots and reels from stock, Instagram captions, and scheduling posts (optionally with your own music)."
+        "countries": [
+          "IN"
+        ],
+        "release_notes": "Sales bills: make GST or informal bills for stock items priced like the POS, edit bills, and get print, PDF and WhatsApp links. Also stock, labels, customers, girvi loans, dues, deposits and marketing."
       }
     }
   }

@@ -37,7 +37,7 @@ export interface AiPreviewChange {
 
 /** What a write action will do, shown before the person confirms it. */
 export interface AiActionPreview {
-  entity: 'inventory' | 'customer' | 'loan' | 'payment' | 'deposit' | 'marketing';
+  entity: 'inventory' | 'customer' | 'loan' | 'payment' | 'deposit' | 'marketing' | 'bill';
   mode: 'create' | 'update' | 'delete';
   title: string;
   summary: string;
@@ -59,7 +59,7 @@ export interface AiRecordRow {
   path?: string | null;
 }
 
-export type AiRecordEntity = 'customer' | 'loan' | 'due' | 'deposit' | 'payment';
+export type AiRecordEntity = 'customer' | 'loan' | 'due' | 'deposit' | 'payment' | 'bill';
 
 /** One item of a label print job: what the label shows, and how many copies to print. */
 export interface AiLabelPrintItem {
@@ -90,6 +90,8 @@ export type AiCard =
       breakdown?: { label: string; count: number; value?: number }[];
     }
   | { type: 'navigation'; label: string; path: string; description?: string }
+  /** A sales bill: MCP clients get links to open, print, download (PDF) or share it on WhatsApp. */
+  | { type: 'bill'; billId: string; billNumber: string }
   | { type: 'knowledge'; title: string; snippets: { title: string; text: string }[] }
   /**
    * Barcode labels ready to print: the apps open the label designer with these items (and copies) selected and

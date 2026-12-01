@@ -314,6 +314,8 @@ import {
     DEPOSIT_SERVICE,
     // … and the person's current shop access for each voice turn.
     ShopAccessService,
+    // … and the same sales bills the billing screen makes (ChatGPT plugin bill tools).
+    SALES_BILL_SERVICE,
     // … and the OAuth access tokens of MCP clients (ChatGPT plugin) for the MCP endpoint.
     OAUTH_SERVICE,
     OAuthServerOptions,

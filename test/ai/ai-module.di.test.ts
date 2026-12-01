@@ -32,6 +32,7 @@ import {
   OAuthServerOptions,
   USERS_REPOSITORY,
   WebAppOptions,
+  SALES_BILL_SERVICE,
 } from '../../src/application';
 
 const HOST_TOKENS = [
@@ -55,6 +56,8 @@ const HOST_TOKENS = [
   OAuthServerOptions,
   USERS_REPOSITORY,
   WebAppOptions,
+  // Bill tools (ChatGPT plugin).
+  SALES_BILL_SERVICE,
 ];
 
 @Global()
@@ -86,6 +89,10 @@ describe('AiModule wiring', () => {
         .sort();
       assert.deepEqual(actions, [
         'app.navigate',
+        'bills.create',
+        'bills.get',
+        'bills.search',
+        'bills.update',
         'customers.create',
         'customers.search',
         'deposits.add',

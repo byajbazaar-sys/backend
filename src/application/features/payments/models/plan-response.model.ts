@@ -15,6 +15,10 @@ export class PlanResponseModel {
   price!: number;
 
   @Expose()
+  @ApiProperty({ nullable: true, example: 15999, description: 'Crossed-out list price; null when none' })
+  listPrice!: number | null;
+
+  @Expose()
   @ApiProperty()
   currency!: string;
 

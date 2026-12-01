@@ -11,3 +11,4 @@ export * from './lending/customers.tools';
 export * from './lending/loans.tools';
 export * from './lending/deposits.tools';
 export * from './marketing/marketing.tools';
+export * from './billing/bills.tools';

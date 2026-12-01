@@ -39,6 +39,9 @@ import {
   AI_MARKETING_GATEWAY,
   IAiMarketingGateway,
   marketingTools,
+  AI_BILLS_GATEWAY,
+  IAiBillsGateway,
+  billsTools,
   IAiInventoryGateway,
   IAiLoansGateway,
   inventoryTools,
@@ -69,6 +72,7 @@ import {
   ByajBazaarInventoryAdapter,
   ByajBazaarMcpAccessAdapter,
   ByajBazaarMarketingAdapter,
+  ByajBazaarBillsAdapter,
   ByajBazaarWorkersAiLanguageModel,
   ByajBazaarWorkersAiEmbeddings,
   loadAiSettings,
@@ -150,6 +154,7 @@ import {
         AI_DEPOSITS_GATEWAY,
         AiKnowledgeService,
         AI_MARKETING_GATEWAY,
+        AI_BILLS_GATEWAY,
       ],
       useFactory: (
         inventory: IAiInventoryGateway,
@@ -158,6 +163,7 @@ import {
         deposits: IAiDepositsGateway,
         knowledge: AiKnowledgeService,
         marketing: IAiMarketingGateway,
+        bills: IAiBillsGateway,
       ) =>
         new AiToolRegistry([
           ...inventoryTools(inventory),
@@ -169,6 +175,7 @@ import {
           appNavigateTool(),
           knowledgeSearchTool(knowledge),
           ...marketingTools(marketing, inventory),
+          ...billsTools(bills),
         ]),
     },
     AiOrchestratorService,
@@ -178,6 +185,7 @@ import {
     // MCP server (ChatGPT plugin).
     { provide: AI_MCP_ACCESS, useClass: ByajBazaarMcpAccessAdapter },
     { provide: AI_MARKETING_GATEWAY, useClass: ByajBazaarMarketingAdapter },
+    { provide: AI_BILLS_GATEWAY, useClass: ByajBazaarBillsAdapter },
     AiMcpToolsService,
     AiMcpServerFactory,
   ],

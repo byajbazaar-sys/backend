@@ -10,6 +10,10 @@ export class Plan {
   @Expose()
   price!: number;
 
+  /** Crossed-out "was" price shown next to the real price; null hides it. */
+  @Expose()
+  listPrice?: number | null;
+
   @Expose()
   currency!: string;
 

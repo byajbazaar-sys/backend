@@ -44,6 +44,8 @@ interface AiToolBase<TInput> {
   intent: EAiIntent;
   /** For the model: when to use it and what it needs. */
   description: string;
+  /** For MCP clients (ChatGPT), when the in-app wording (buttons, cards) doesn't fit there. */
+  mcpDescription?: string;
   /** What the model may send. Strict: unknown keys (shop ids, user ids, roles …) are rejected. */
   input: z.ZodType<TInput>;
   /** Shape of the data a run / execution returns (checked before it is used). */

@@ -70,20 +70,9 @@ import {
   computeUnitPurchaseCost,
   computeLineProfit,
   recalcLineProfitFromExisting,
+  computeGstTotals,
+  computeInformalTotals,
 } from '../utils';
-
-const DEFAULT_CGST_RATE = 1.5;
-const DEFAULT_SGST_RATE = 1.5;
-
-interface BillTotals {
-  cgstRate: number;
-  sgstRate: number;
-  cgstAmount: number;
-  sgstAmount: number;
-  taxAmount: number;
-  roundOff: number;
-  grandTotal: number;
-}
 
 @Injectable()
 export class SalesBillService implements ISalesBillService {
@@ -194,20 +183,6 @@ export class SalesBillService implements ISalesBillService {
     return `${prefix}-${year}-${String(month).padStart(2, '0')}-${String(seq).padStart(4, '0')}`;
   }
 
-  private computeInformalTotals(subtotal: number, discount: number): BillTotals {
-    const taxable = Math.max(0, subtotal - discount);
-    const grandTotal = Math.round(taxable);
-    return {
-      cgstRate: 0,
-      sgstRate: 0,
-      cgstAmount: 0,
-      sgstAmount: 0,
-      taxAmount: 0,
-      roundOff: Math.round((grandTotal - taxable) * 100) / 100,
-      grandTotal,
-    };
-  }
-
   private mapListQuery(userId: string, query: ListSalesBillsQueryModel): SalesBillsFilterOptions {
     return {
       createdBy: userId,
@@ -282,26 +257,6 @@ export class SalesBillService implements ISalesBillService {
     }
 
     return deductions;
-  }
-
-  private computeGstTotals(subtotal: number, discount: number): BillTotals {
-    const taxable = Math.max(0, subtotal - discount);
-    const cgstRate = DEFAULT_CGST_RATE;
-    const sgstRate = DEFAULT_SGST_RATE;
-    const cgstAmount = Math.round(taxable * (cgstRate / 100) * 100) / 100;
-    const sgstAmount = Math.round(taxable * (sgstRate / 100) * 100) / 100;
-    const totalWithTax = taxable + cgstAmount + sgstAmount;
-    const grandTotal = Math.round(totalWithTax);
-    const roundOff = Math.round((grandTotal - totalWithTax) * 100) / 100;
-    return {
-      cgstRate,
-      sgstRate,
-      cgstAmount,
-      sgstAmount,
-      taxAmount: cgstAmount + sgstAmount,
-      roundOff,
-      grandTotal,
-    };
   }
 
   private async resolveLineHsnHuid(
@@ -423,8 +378,8 @@ export class SalesBillService implements ISalesBillService {
     const documentType = data.documentType ?? EDocumentType.NormalBill;
     const totals =
       documentType === EDocumentType.InformalBill
-        ? this.computeInformalTotals(subtotal, discount)
-        : this.computeGstTotals(subtotal, discount);
+        ? computeInformalTotals(subtotal, discount)
+        : computeGstTotals(subtotal, discount);
     const status = data.status ?? EBillStatus.Completed;
 
     const stockDeductions = await this.resolveInventoryStockDeductions(lineItems, userId, status);
@@ -589,7 +544,7 @@ export class SalesBillService implements ISalesBillService {
       throw new BadRequestException('Only completed bills can be converted');
     }
 
-    const gst = this.computeGstTotals(Number(bill.subtotal), Number(bill.discount ?? 0));
+    const gst = computeGstTotals(Number(bill.subtotal), Number(bill.discount ?? 0));
     const billNumber = await this.generateBillNumber(userId, EDocumentType.NormalBill);
 
     const updated = await this.billsRepo.updateBill(id, {
@@ -684,8 +639,8 @@ export class SalesBillService implements ISalesBillService {
 
     const totals =
       bill.documentType === EDocumentType.InformalBill
-        ? this.computeInformalTotals(subtotal, discount)
-        : this.computeGstTotals(subtotal, discount);
+        ? computeInformalTotals(subtotal, discount)
+        : computeGstTotals(subtotal, discount);
 
     const patch: UpdateSalesBillPatch = {
       subtotal,

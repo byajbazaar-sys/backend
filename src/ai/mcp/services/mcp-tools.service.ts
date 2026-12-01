@@ -137,7 +137,9 @@ export class AiMcpToolsService {
     return {
       name: toolWireName(tool.action),
       title: text.title,
-      description: write ? previewDescription(tool.description) : tool.description,
+      description: write
+        ? previewDescription(tool.mcpDescription ?? tool.description)
+        : (tool.mcpDescription ?? tool.description),
       inputSchema: inputSchemaOf(tool.input),
       // Previews save nothing (confirm_action does), so every assistant tool is read-only here.
       annotations: {
@@ -162,7 +164,8 @@ export class AiMcpToolsService {
       name: CONFIRM_TOOL,
       title: 'Confirm and save a preview',
       description:
-        'Carries out a preview exactly as it was shown — a new or changed item, customer, loan, payment or deposit; an ' +
+        'Carries out a preview exactly as it was shown — a new or changed item, customer, loan, payment, deposit or ' +
+        'sales bill (saving a bill marks its items sold); an ' +
         'AI photoshoot or reel started; Instagram posts scheduled (they go out publicly) or a scheduled post ' +
         'cancelled. The only tool that changes shop data; some changes (cancelling a post) cannot be undone. Call it ' +
         'only after the user clearly agreed to that preview in this chat. Send the actionId and payloadHash the ' +
@@ -486,6 +489,16 @@ export class AiMcpToolsService {
       }
       case 'navigation':
         return { url: url(card.path) };
+      case 'bill': {
+        // The bill screen prints, downloads (PDF) or opens WhatsApp sharing by itself with these parameters.
+        const page = `/bills/${card.billId}`;
+        return {
+          url: url(page),
+          printUrl: url(`${page}?print=1`),
+          pdfUrl: url(`${page}?download=1`),
+          whatsappUrl: url(`${page}?whatsapp=1`),
+        };
+      }
       case 'inventory_item':
         return card.item.id ? { url: url(`/inventory/${card.item.id}`) } : {};
       case 'search_results':

@@ -12,6 +12,10 @@ export class PlanEntity {
   @Column({ type: 'numeric', precision: 12, scale: 2 })
   price!: number;
 
+  /** Crossed-out "was" price shown next to the real price; null hides it. */
+  @Column({ type: 'numeric', precision: 12, scale: 2, name: 'list_price', nullable: true })
+  listPrice!: number | null;
+
   @Column({ type: 'varchar', length: 8, default: 'INR' })
   currency!: string;
 

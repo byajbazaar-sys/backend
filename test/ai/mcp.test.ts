@@ -397,3 +397,17 @@ describe('MCP — over HTTP', () => {
     assert.equal((await post(controller, initialize, 'bba_good')).statusCode, 404);
   });
 });
+
+describe('MCP — app_navigate for ChatGPT', () => {
+  it('a precise, ChatGPT-specific description: a link from a fixed list, read-only, no in-app wording', () => {
+    const { tools } = world();
+    const nav = tools.list(principal(oauthScopeIds())).find((t) => t.name === 'app_navigate')!;
+    assert.match(nav.description, /^Returns a link to one screen of the ByajBazaar web app/);
+    assert.match(nav.description, /changes nothing/);
+    assert.doesNotMatch(nav.description, /button|anything you cannot do/i);
+    assert.equal(nav.title, 'Link to a ByajBazaar screen');
+    assert.equal(nav.annotations.readOnlyHint, true);
+    assert.equal(nav.annotations.destructiveHint, false);
+    assert.equal(nav.annotations.openWorldHint, false);
+  });
+});

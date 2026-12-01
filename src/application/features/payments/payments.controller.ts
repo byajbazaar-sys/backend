@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Headers,
   HttpCode,
   HttpStatus,
@@ -27,6 +28,7 @@ import {
   CreateSubscriptionRequestModel,
   CreateSubscriptionResponseModel,
   PaymentResponseModel,
+  PublicPricingResponseModel,
   SubscriptionStatusResponseModel,
   WebhookAckResponseModel,
 } from './models';
@@ -42,6 +44,16 @@ export class PaymentsController {
     @Inject(USERS_REPOSITORY) private readonly usersRepo: IUsersRepository,
     @InjectPinoLogger(PaymentsController.name) private readonly logger: PinoLogger,
   ) {}
+
+  /** No sign-in: the website (home, pricing, SEO) and apps show these prices. */
+  @Get('pricing')
+  @UseGuards(ThrottlerGuard)
+  @Header('Cache-Control', 'public, max-age=60, s-maxage=60')
+  @ApiOperation({ summary: 'Current subscription prices (public)' })
+  @ApiOkResponse({ type: PublicPricingResponseModel })
+  async getPublicPricing(): Promise<PublicPricingResponseModel> {
+    return this.paymentsService.getPublicPricing();
+  }
 
   @Get('subscription/plans')
   @ApiBearerAuth('user')

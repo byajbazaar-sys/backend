@@ -30,3 +30,4 @@ export * from './create-coupon-request.model';
 export * from './update-coupon-request.model';
 export * from './coupon-plan-preview.model';
 export * from './coupon-response.model';
+export * from './public-pricing-response.model';
