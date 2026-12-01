@@ -11,4 +11,6 @@ export interface MarketingCatalogItem {
   hallmarked?: boolean;
   /** Storage key (or URL) of the item's main photo. */
   imageKey?: string;
+  /** Every stored photo of the item, main first (its references in marketing). */
+  imageKeys?: string[];
 }

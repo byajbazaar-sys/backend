@@ -403,6 +403,7 @@ export class MarketingRenderService {
             type: 'campaign',
             mode: resolveImageMode(campaign.imageMode),
             sourceImageKey: campaign.sourceImageKey,
+            referenceImageKeys: campaign.referenceImageKeys ?? [],
             title: campaign.title,
             style: campaign.style,
             wearer: jewelleryWearer(campaign.title),
@@ -469,6 +470,7 @@ export class MarketingRenderService {
             type: 'photoshoot',
             mode: resolveImageMode(shoot.imageMode),
             sourceImageKey: shoot.sourceImageKey,
+            referenceImageKeys: shoot.referenceImageKeys ?? [],
             title: shoot.title,
             style: `${shoot.setting}; ${shoot.model}; ${shoot.outfit}`,
             photoshootId: shoot.id,
@@ -2070,6 +2072,10 @@ export class MarketingRenderService {
     const sourceImageUrl = generation.sourceImageKey
       ? await this.storage.getUrlAsync(generation.sourceImageKey)
       : undefined;
+    // Other photos of the same product (never another product's): the analyst reads the piece from all of them.
+    const referenceImageUrls = (
+      await Promise.all((generation.referenceImageKeys ?? []).map((key) => this.storage.getUrlAsync(key)))
+    ).filter((url): url is string => !!url);
     const targets = await Promise.all(
       generation.targets
         .filter((target) => !done.has(target.index))
@@ -2101,6 +2107,7 @@ export class MarketingRenderService {
       wsUrl: this.config.websocketUrl,
       apiBaseUrl: this.config.publicApiBaseUrl,
       sourceImageUrl,
+      ...(referenceImageUrls.length ? { referenceImageUrls } : {}),
       type: generation.type,
       mode: generation.mode ?? 'exact',
       title: generation.title,

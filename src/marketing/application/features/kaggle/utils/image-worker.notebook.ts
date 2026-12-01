@@ -223,6 +223,30 @@ try:
         small.save(source_path, quality=95)
     elif JOB["type"] != "logo":
         raise RuntimeError("The job has no product photo")
+    # Other photos of the same product (its other inventory photos, the jeweller's uploads — never another product's).
+    # The main photo above stays what the piece is cut out of; these only help read it. One that fails is left out.
+    REFERENCE_PATHS = []
+    for n, url in enumerate((JOB.get("referenceImageUrls") or [])[:5]):
+        try:
+            def get_reference(url=url):
+                r = requests.get(url, timeout=120)
+                r.raise_for_status()
+                return r.content
+            opened = ImageOps.exif_transpose(Image.open(io.BytesIO(with_retries("reference photo download",
+                                                                                 get_reference))))
+            if "A" in opened.getbands():
+                flat = Image.new("RGB", opened.size, "white")
+                flat.paste(opened.convert("RGBA"), mask=opened.convert("RGBA").getchannel("A"))
+                opened = flat
+            ref = opened.convert("RGB")
+            ref.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+            path = os.path.join(OUT_DIR, f"reference-{n + 1}.jpg")
+            ref.save(path, quality=92)
+            REFERENCE_PATHS.append(path)
+        except Exception as exc:
+            print(f"Reference photo {n + 1} left out: {type(exc).__name__}: {exc}", flush=True)
+    if REFERENCE_PATHS:
+        print(f"{len(REFERENCE_PATHS)} reference photo(s) of the same product", flush=True)
     report.send("imageSetup", 5, f"Image engine installed ({GPU_COUNT} GPU)", force=True)
 except Exception as exc:
     traceback.print_exc()
@@ -722,6 +746,37 @@ def padded_box(box, pad=0.06):
     return (max(0, x1 - px), max(0, y1 - py), min(source.width, x2 + px), min(source.height, y2 + py))
 
 
+def read_all_photos():
+    """The product's other photos (other angles, close-ups of the same piece): one short look at all of them. They only
+    fill in what the main photo left open (metal, enamel / stone colours, what the piece is): the main photo is what
+    the real piece is cut out of, so what it shows wins; a different reading is logged, never used. No boxes here —
+    positions always come from the main photo alone."""
+    global METAL, COLOURS, PRODUCT_NAME
+    if not REFERENCE_PATHS or JOB["type"] == "logo":
+        return
+    named = str(JOB.get("title") or "").strip()
+    request = (f"All {1 + len(REFERENCE_PATHS)} photos show the same single jewellery piece"
+               + (f" (sold as '{named}')" if named else "") + ", from different angles. Reply with JSON only: "
+               + '{"product": "<what the piece is, up to 6 words>", "metal": "<its metal: gold, silver, rose gold, '
+               + 'platinum, oxidised silver ...>", "colours": "<its enamel / stone colours, up to 8 words, or none>"}')
+    try:
+        result = parse_json(ask_vlm([source_path] + REFERENCE_PATHS, request, max_new_tokens=90))
+    except Exception as exc:
+        print("Reading the reference photos failed (the main photo alone is used):", exc, flush=True)
+        return
+    metal = words(result.get("metal"), 4).lower().strip("<>")
+    colours = words(result.get("colours"), 10).strip("<>")
+    product = words(result.get("product"), 6).strip("<>").lower()
+    if metal and not METAL and not KNOWN_METAL:
+        METAL = metal
+    if colours and (not COLOURS or COLOURS.lower() == "none"):
+        COLOURS = colours
+    if product and not PRODUCT_NAME:
+        PRODUCT_NAME = product
+    print(f"From all {1 + len(REFERENCE_PATHS)} photos: product {product or '-'} | metal {metal or '-'} | colours "
+          f"{colours or '-'} — using metal {METAL}, colours {COLOURS}", flush=True)
+
+
 def plan_shots():
     if JOB["type"] == "logo":  # nothing to analyse: the backdrop is painted from text, the name is typeset
         return {int(t["index"]): {"scene_prompt": t["prompt"], "placement": None} for t in JOB["targets"]}
@@ -791,6 +846,7 @@ def plan_shots():
         except Exception:
             traceback.print_exc()
         request += " Return strictly valid JSON, no commentary."
+    read_all_photos()
     for idx, target in by_index.items():  # who may be in each shot, made certain whatever the analyst wrote
         plan, fallback = plans[idx], fallback_plan(target)
         if shot_people(target) == "none":  # display props that suit the piece (a bust only holds neck pieces)

@@ -24,6 +24,9 @@ export class MarketingCampaignResponseModel {
   @Expose() @CustomerStageText() @ApiPropertyOptional() stageMessage?: string;
   @Expose() @CustomerErrorText() @ApiPropertyOptional() error?: string;
   @Expose() @ApiPropertyOptional() sourceImageUrl?: string;
+  @Expose()
+  @ApiPropertyOptional({ type: [String], description: "The product's other photos (references), in order" })
+  referenceImageUrls?: string[];
   @Expose() @ApiPropertyOptional() coverImageUrl?: string;
   @Expose() @ApiPropertyOptional() coverSceneIndex?: number;
   @Expose()

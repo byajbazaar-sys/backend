@@ -21,6 +21,9 @@ export class PhotoshootResponseModel {
   @ApiProperty({ type: PhotoshootPieceResponseModel })
   piece: PhotoshootPieceResponseModel;
   @Expose() @ApiPropertyOptional() sourceImageUrl?: string;
+  @Expose()
+  @ApiPropertyOptional({ type: [String], description: "The product's other photos (references), in order" })
+  referenceImageUrls?: string[];
   @Expose() @CustomerErrorText() @ApiPropertyOptional() error?: string;
   @Expose() @ApiProperty() createdAt: Date;
   @Expose()

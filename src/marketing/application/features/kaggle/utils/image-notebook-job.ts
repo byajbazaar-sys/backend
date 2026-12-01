@@ -6,6 +6,8 @@ export interface ImageNotebookJob {
   wsUrl: string;
   apiBaseUrl?: string;
   sourceImageUrl?: string;
+  /** Other photos of the same product (never another product's): they help the analyst read the piece. */
+  referenceImageUrls?: string[];
   type: 'campaign' | 'photoshoot' | 'logo';
   /** exact = cut-out product + new background; ai = full AI scene (FLUX.2 [klein]). */
   mode: 'exact' | 'ai';

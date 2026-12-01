@@ -18,7 +18,6 @@ import {
   MARKETING_QUALITIES,
   MARKETING_STYLES,
   MarketingQuality,
-  MarketingVideoEngine,
   MarketingStyle,
   IMarketingBrandsRepository,
   MARKETING_BRANDS_REPOSITORY,
@@ -39,6 +38,11 @@ import {
   MarketingKeys,
   resolveImageMode,
   productMaskKey,
+  ProductPhotosInput,
+  ResolvedProduct,
+  resolveProductBatch,
+  resolveProductPhotos,
+  storeReferences,
 } from '../../../shared';
 import { MarketingBrandingService } from '../../branding/marketing-branding.service';
 import { MarketingRenderService, kaggleBatchStatus } from '../../kaggle';
@@ -56,8 +60,6 @@ const ACTIVE_CAMPAIGN_STATUSES: ECampaignStatus[] = [
   ECampaignStatus.Rendering,
 ];
 const toTime = (value?: Date | string | null): number => (value ? new Date(value).getTime() || 0 : 0);
-const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
-const UPLOAD_TYPES: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 
 @Injectable()
 export class MarketingCampaignsService {
@@ -78,79 +80,87 @@ export class MarketingCampaignsService {
 
   // ---------------------------------------------------------------- campaigns
 
+  /** One campaign for one product (an inventory item with all its photos, or an uploaded photo) + its references. */
   async create(userId: string, input: CreateCampaignInput): Promise<CampaignView> {
-    const style = (MARKETING_STYLES as readonly string[]).includes(input.style ?? '')
-      ? (input.style as MarketingStyle)
-      : 'studio';
-    const quality = (MARKETING_QUALITIES as readonly string[]).includes(input.quality ?? '')
-      ? (input.quality as MarketingQuality)
-      : 'hd';
-    const imageMode = resolveImageMode(input.imageMode);
-    const videoEngine: MarketingVideoEngine = input.videoEngine === 'fast' ? 'fast' : 'detailed';
-    const motion = input.motion ? requireReelMotion(input.motion) : null;
-    if (!input.inventoryItemId && !input.image?.base64) {
-      throw new BadRequestException('Choose an inventory item or upload a photo.');
-    }
-    // if ((await this.campaigns.countActiveForUser(userId)) >= MAX_ACTIVE_PER_USER) {
-    //   throw new BadRequestException(
-    //     `You can have ${MAX_ACTIVE_PER_USER} campaigns in progress at a time. Try again when one finishes.`,
-    //   );
-    // }
+    const settings = this.settingsOf(input);
+    // The photos first, so nothing is created for a bad input.
+    const product = await resolveProductPhotos(this.catalog, userId, input);
+    return this.createFor(userId, product, settings);
+  }
 
-    // Resolve the input image first, so nothing is created for a bad input.
-    let image: { data: Buffer; ext: string };
-    let title: string;
-    let inventoryItemId: string | null = null;
-    if (input.inventoryItemId) {
-      const item = await this.catalog.findItem(userId, input.inventoryItemId);
-      if (!item) throw new NotFoundException('Inventory item not found');
-      if (!item.imageKey)
-        throw new BadRequestException('This item has no photo yet. Add one or upload a photo instead.');
-      const data = await this.catalog.readImage(item.imageKey);
-      if (!data?.length)
-        throw new BadRequestException("This item's photo could not be loaded. Re-upload it or upload a photo instead.");
-      image = { data, ext: 'png' }; // the storage corrects the extension to the real image type
-      title = input.title?.trim() || item.itemName;
-      inventoryItemId = item.id;
-    } else {
-      const ext = UPLOAD_TYPES[input.image.mimeType];
-      if (!ext) throw new BadRequestException('Upload a JPG, PNG or WEBP photo.');
-      const data = Buffer.from(input.image.base64.replace(/^data:[^;]+;base64,/, ''), 'base64');
-      if (!data.length || data.length > MAX_UPLOAD_BYTES)
-        throw new BadRequestException('The photo must be under 8 MB.');
-      image = { data, ext };
-      title = input.title?.trim() || 'Jewellery';
-    }
+  /**
+   * One campaign per product (several inventory items, each with its own photos — never mixed), same settings. Every
+   * product's photos are checked before any campaign is created.
+   */
+  async createMany(
+    userId: string,
+    input: Omit<CreateCampaignInput, 'inventoryItemId' | 'image' | 'references' | 'title'> & {
+      products: ProductPhotosInput[];
+    },
+  ): Promise<CampaignView[]> {
+    const settings = this.settingsOf(input);
+    const products = await resolveProductBatch(this.catalog, userId, input.products ?? []);
+    const views: CampaignView[] = [];
+    for (const product of products) views.push(await this.createFor(userId, product, settings));
+    return views;
+  }
 
+  private settingsOf(input: Pick<CreateCampaignInput, 'style' | 'quality' | 'imageMode' | 'videoEngine' | 'motion'>) {
+    return {
+      style: (MARKETING_STYLES as readonly string[]).includes(input.style ?? '')
+        ? (input.style as MarketingStyle)
+        : ('studio' as MarketingStyle),
+      quality: (MARKETING_QUALITIES as readonly string[]).includes(input.quality ?? '')
+        ? (input.quality as MarketingQuality)
+        : ('hd' as MarketingQuality),
+      imageMode: resolveImageMode(input.imageMode),
+      videoEngine: input.videoEngine === 'fast' ? 'fast' : 'detailed',
+      motion: input.motion ? requireReelMotion(input.motion) : null,
+    };
+  }
+
+  private async createFor(
+    userId: string,
+    product: ResolvedProduct,
+    settings: ReturnType<MarketingCampaignsService['settingsOf']>,
+  ): Promise<CampaignView> {
+    const inventoryItemId = product.item?.id ?? null;
     const campaign = await this.campaigns.create({
       userId,
-      title: title.slice(0, 255),
+      title: product.title.slice(0, 255),
       sourceType: inventoryItemId ? 'inventory' : 'upload',
       inventoryItemId,
       sourceImageKey: '',
-      style,
-      quality,
-      imageMode,
-      videoEngine,
-      motion,
+      referenceImageKeys: [],
+      ...settings,
       status: ECampaignStatus.Planning,
       progress: 1,
       stageMessage: 'Queued',
     });
-    let sourceImageKey: string;
+    let sourceImageKey = '';
+    let referenceImageKeys: string[];
     try {
       // writeAsync stores under the real image type's extension (an inventory JPEG becomes source.jpg) and returns
       // that key — record it, or the photo can't be read back later.
       sourceImageKey = await this.storage.writeAsync(
-        MarketingKeys.source(userId, campaign.id, image.ext),
-        image.data,
-        `image/${image.ext === 'jpg' ? 'jpeg' : image.ext}`,
+        MarketingKeys.source(userId, campaign.id, product.main.ext),
+        product.main.data,
+        `image/${product.main.ext === 'jpg' ? 'jpeg' : product.main.ext}`,
+      );
+      referenceImageKeys = await storeReferences(
+        this.storage,
+        (n, ext) => MarketingKeys.reference(userId, campaign.id, n, ext),
+        product.references,
       );
     } catch (err) {
+      if (sourceImageKey) await this.storage.removeAsync(sourceImageKey).catch(() => false);
       await this.campaigns.delete(campaign.id);
       throw err;
     }
-    const saved = await this.campaigns.update(campaign.id, { sourceImageKey });
+    if (product.skipped) {
+      this.logger.info({ campaign: campaign.id, skipped: product.skipped }, 'Some item photos could not be used');
+    }
+    const saved = await this.campaigns.update(campaign.id, { sourceImageKey, referenceImageKeys });
     await this.events.campaign(saved, true);
     await this.scheduler.schedule({ step: 'plan', campaignId: campaign.id });
     return this.view(saved, false);
@@ -259,6 +269,7 @@ export class MarketingCampaignsService {
     const scenes = await this.scenes.listForCampaign(id);
     const keys = [
       campaign.sourceImageKey,
+      ...(campaign.referenceImageKeys ?? []),
       campaign.mergedVideoKey,
       ...scenes.flatMap((s) => [s.imageKey, s.imageKey && productMaskKey(s.imageKey), s.videoKey]),
     ].filter((k): k is string => !!k);
@@ -374,14 +385,16 @@ export class MarketingCampaignsService {
   private async view(campaign: MarketingCampaign, withScenes: boolean, jobs?: RenderJob[]): Promise<CampaignView> {
     const scenes = await this.scenes.listForCampaign(campaign.id);
     const cover = scenes.find((s) => s.imageStatus === EAssetStatus.Ready && s.imageKey);
-    const [sourceImageUrl, mergedVideoUrl, coverImageUrl] = await Promise.all([
+    const [sourceImageUrl, mergedVideoUrl, coverImageUrl, references] = await Promise.all([
       this.url(campaign.sourceImageKey),
       this.url(campaign.mergedVideoKey),
       this.url(cover?.imageKey),
+      Promise.all((campaign.referenceImageKeys ?? []).map((key) => this.url(key))),
     ]);
     const view: CampaignView = {
       ...campaign,
       sourceImageUrl,
+      referenceImageUrls: references.filter((u): u is string => !!u),
       mergedVideoUrl,
       coverImageUrl,
       coverSceneIndex: cover?.index,

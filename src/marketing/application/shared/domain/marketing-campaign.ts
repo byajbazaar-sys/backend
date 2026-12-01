@@ -9,6 +9,8 @@ export interface MarketingCampaign {
   inventoryItemId?: string | null;
   /** Input image, copied into the marketing bucket. */
   sourceImageKey: string;
+  /** Other photos of the same product (the item's other photos, the jeweller's uploads): help read the piece. */
+  referenceImageKeys?: string[];
   style: string;
   quality: string;
   /** 'exact' (cut-out product, new background) or 'ai' (full AI scene). */

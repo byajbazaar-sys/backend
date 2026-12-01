@@ -1,6 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsIn, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsIn, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from 'class-validator';
 
 import {
   MARKETING_IMAGE_MODES,
@@ -10,6 +10,7 @@ import {
   PHOTOSHOOT_OUTFITS,
   PHOTOSHOOT_SETTINGS,
   MarketingImageInputModel,
+  MAX_REFERENCE_UPLOADS,
 } from '../../../shared';
 
 export class CreatePhotoshootRequestModel {
@@ -23,6 +24,18 @@ export class CreatePhotoshootRequestModel {
   @ValidateNested()
   @Type(() => MarketingImageInputModel)
   image?: MarketingImageInputModel;
+
+  @ApiPropertyOptional({
+    type: [MarketingImageInputModel],
+    maxItems: MAX_REFERENCE_UPLOADS,
+    description: "Extra photos of this same product (an inventory item's own photos are used automatically)",
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(MAX_REFERENCE_UPLOADS)
+  @ValidateNested({ each: true })
+  @Type(() => MarketingImageInputModel)
+  references?: MarketingImageInputModel[];
 
   @ApiPropertyOptional({ description: 'Product name (defaults to the item name)' })
   @IsOptional()

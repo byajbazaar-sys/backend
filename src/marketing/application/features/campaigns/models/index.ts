@@ -13,3 +13,4 @@ export * from './worker-session-poll-response.model';
 export * from './reel-motion-request.model';
 export * from './save-reel-motion-request.model';
 export * from './reel-motion-response.model';
+export * from './create-campaign-batch-request.model';

@@ -1,6 +1,9 @@
 /** Object keys in the marketing bucket. Versioned with a timestamp so a regenerated asset never serves a cached old file. */
 export const MarketingKeys = {
   source: (userId: string, campaignId: string, ext: string) => `campaigns/${userId}/${campaignId}/source.${ext}`,
+  /** The n-th reference photo of the campaign's product (1-based). */
+  reference: (userId: string, campaignId: string, n: number, ext: string) =>
+    `campaigns/${userId}/${campaignId}/reference-${n}.${ext}`,
   sceneImage: (userId: string, campaignId: string, index: number) =>
     `campaigns/${userId}/${campaignId}/scene-${index}-${Date.now()}.jpg`,
   sceneVideo: (userId: string, campaignId: string, index: number) =>

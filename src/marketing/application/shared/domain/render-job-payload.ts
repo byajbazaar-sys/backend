@@ -8,6 +8,8 @@ export interface RenderJobPayload {
     /** exact = cut-out product + new background; ai = full AI scene (logos ignore it). */
     mode?: 'exact' | 'ai';
     sourceImageKey?: string;
+    /** Other photos of the same product (references), in order. */
+    referenceImageKeys?: string[];
     title: string;
     style?: string;
     renderAfter?: boolean;

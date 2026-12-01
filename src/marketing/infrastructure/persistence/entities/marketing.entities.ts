@@ -21,6 +21,7 @@ export class MarketingCampaignEntity {
   @Column({ type: 'varchar', length: 20 }) sourceType: string;
   @Column({ type: 'uuid', nullable: true }) inventoryItemId: string | null;
   @Column({ type: 'varchar', length: 500 }) sourceImageKey: string;
+  @Column({ type: 'jsonb', default: () => "'[]'" }) referenceImageKeys: string[];
   @Column({ type: 'varchar', length: 30 }) style: string;
   @Column({ type: 'varchar', length: 10 }) quality: string;
   @Column({ type: 'varchar', length: 10, default: 'exact' }) imageMode: string;
@@ -155,6 +156,7 @@ export class MarketingPhotoshootEntity {
   @Column({ type: 'varchar', length: 255 }) title: string;
   @Column({ type: 'uuid', nullable: true }) inventoryItemId: string | null;
   @Column({ type: 'varchar', length: 500 }) sourceImageKey: string;
+  @Column({ type: 'jsonb', default: () => "'[]'" }) referenceImageKeys: string[];
   @Column({ type: 'jsonb' }) piece: Record<string, unknown>;
   @Column({ type: 'varchar', length: 20 }) setting: string;
   @Column({ type: 'varchar', length: 10 }) model: string;

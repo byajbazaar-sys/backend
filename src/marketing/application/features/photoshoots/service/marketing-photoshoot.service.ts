@@ -35,15 +35,17 @@ import {
   MarketingScheduler,
   resolveImageMode,
   productMaskKey,
+  ResolvedProduct,
+  resolveProductBatch,
+  resolveProductPhotos,
+  storeReferences,
 } from '../../../shared';
 import { MarketingRenderService, kaggleBatchStatus } from '../../kaggle';
 import { buildShotPrompt, describePiece, PHOTOSHOOT_SHOT_KINDS, productShotKind } from '../utils';
-import { CreatePhotoshootInput } from './create-photoshoot-input';
+import { CreatePhotoshootInput, PhotoshootProductInput } from './create-photoshoot-input';
 import { PhotoshootView } from './photoshoot-view';
 
 const MAX_ACTIVE_PER_USER = 3;
-const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
-const UPLOAD_TYPES: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 const LIST_LIMIT = 40;
 /**
  * A generating photoshoot with no open image job and no activity for this long can no longer finish (its queue step
@@ -55,6 +57,8 @@ const toTime = (value?: Date | string | null): number => (value ? new Date(value
 
 const keys = {
   source: (userId: string, id: string, ext: string): string => `photoshoots/${userId}/${id}/source.${ext}`,
+  reference: (userId: string, id: string, n: number, ext: string): string =>
+    `photoshoots/${userId}/${id}/reference-${n}.${ext}`,
 };
 /** Statuses are stored as plain strings. */
 const is = (value: string, status: string): boolean => value === status;
@@ -83,75 +87,103 @@ export class MarketingPhotoshootService {
 
   // ---------------------------------------------------------------- API
 
+  /** One photoshoot for one product (an inventory item with all its photos, or an uploaded photo) + its references. */
   async create(userId: string, input: CreatePhotoshootInput): Promise<PhotoshootView> {
-    if (!input.inventoryItemId && !input.image?.base64) {
-      throw new BadRequestException('Choose an inventory item or upload a photo.');
+    await this.assertRoom(userId, 1);
+    const settings = this.settingsOf(input);
+    // The photos first, so nothing is created for a bad input.
+    const product = await resolveProductPhotos(this.catalog, userId, input);
+    return this.createFor(userId, product, input, settings);
+  }
+
+  /**
+   * One photoshoot per product (several inventory items, each with its own photos — never mixed), same settings.
+   * Every product's photos are checked before any photoshoot is created.
+   */
+  async createMany(
+    userId: string,
+    input: Omit<CreatePhotoshootInput, 'inventoryItemId' | 'image' | 'references' | 'title' | 'pieceType' | 'metal'> & {
+      products: PhotoshootProductInput[];
+    },
+  ): Promise<PhotoshootView[]> {
+    const products = input.products ?? [];
+    await this.assertRoom(userId, Math.max(1, products.length));
+    const settings = this.settingsOf(input);
+    const resolved = await resolveProductBatch(this.catalog, userId, products);
+    const views: PhotoshootView[] = [];
+    for (const [i, product] of resolved.entries()) {
+      views.push(await this.createFor(userId, product, products[i], settings));
     }
-    if ((await this.shoots.countActiveForUser(userId)) >= MAX_ACTIVE_PER_USER) {
+    return views;
+  }
+
+  /** Photoshoots in progress are capped per jeweller: a batch needs room for all of its products. */
+  private async assertRoom(userId: string, wanted: number): Promise<void> {
+    const active = await this.shoots.countActiveForUser(userId);
+    if (active + wanted <= MAX_ACTIVE_PER_USER) return;
+    if (wanted === 1) {
       throw new BadRequestException(
         `You can have ${MAX_ACTIVE_PER_USER} photoshoots in progress at a time. Try again in a minute.`,
       );
     }
-    const setting = pick<PhotoshootSetting>(input.setting, PHOTOSHOOT_SETTINGS, 'showroom');
-    // Still stored (older apps send them), but no shot shows a model: marketing photos show the jewellery only.
-    const model = pick<PhotoshootModel>(input.model, PHOTOSHOOT_MODELS, 'woman');
-    const outfit = pick<PhotoshootOutfit>(input.outfit, PHOTOSHOOT_OUTFITS, 'kurta');
-    const imageMode = resolveImageMode(input.imageMode);
-    const aspect = pick<PhotoshootAspect>(input.aspect, Object.keys(PHOTOSHOOT_ASPECTS) as PhotoshootAspect[], '3:4');
+    const room = Math.max(0, MAX_ACTIVE_PER_USER - active);
+    throw new BadRequestException(
+      `You can have ${MAX_ACTIVE_PER_USER} photoshoots in progress at a time` +
+        (room ? ` — choose up to ${room} product${room === 1 ? '' : 's'} now.` : '. Try again in a minute.'),
+    );
+  }
 
-    let image: { data: Buffer; ext: string };
-    let title: string;
-    let inventoryItemId: string | null = null;
-    let piece: PhotoshootPiece;
-    if (input.inventoryItemId) {
-      const item = await this.catalog.findItem(userId, input.inventoryItemId);
-      if (!item) throw new NotFoundException('Inventory item not found');
-      if (!item.imageKey)
-        throw new BadRequestException('This item has no photo yet. Add one or upload a photo instead.');
-      const data = await this.catalog.readImage(item.imageKey);
-      if (!data?.length)
-        throw new BadRequestException("This item's photo could not be loaded. Upload a photo instead.");
-      image = { data, ext: 'png' }; // the storage corrects the extension to the real image type
-      title = input.title?.trim() || item.itemName;
-      inventoryItemId = item.id;
-      piece = describePiece({
-        name: [input.pieceType, item.itemName].filter(Boolean).join(' '),
-        category: item.categoryName,
-        metal: input.metal ?? item.metalType,
-        purity: item.purity,
-      });
-    } else {
-      const ext = UPLOAD_TYPES[input.image.mimeType];
-      if (!ext) throw new BadRequestException('Upload a JPG, PNG or WEBP photo.');
-      const data = Buffer.from(input.image.base64.replace(/^data:[^;]+;base64,/, ''), 'base64');
-      if (!data.length || data.length > MAX_UPLOAD_BYTES)
-        throw new BadRequestException('The photo must be under 8 MB.');
-      image = { data, ext };
-      title = input.title?.trim() || 'Jewellery';
-      piece = describePiece({ name: [input.pieceType, title].filter(Boolean).join(' '), metal: input.metal });
-    }
+  private settingsOf(input: Pick<CreatePhotoshootInput, 'setting' | 'model' | 'outfit' | 'imageMode' | 'aspect'>) {
+    return {
+      setting: pick<PhotoshootSetting>(input.setting, PHOTOSHOOT_SETTINGS, 'showroom'),
+      // Still stored (older apps send them), but no shot shows a model: marketing photos show the jewellery only.
+      model: pick<PhotoshootModel>(input.model, PHOTOSHOOT_MODELS, 'woman'),
+      outfit: pick<PhotoshootOutfit>(input.outfit, PHOTOSHOOT_OUTFITS, 'kurta'),
+      imageMode: resolveImageMode(input.imageMode),
+      aspect: pick<PhotoshootAspect>(input.aspect, Object.keys(PHOTOSHOOT_ASPECTS) as PhotoshootAspect[], '3:4'),
+    };
+  }
 
+  private async createFor(
+    userId: string,
+    product: ResolvedProduct,
+    about: { pieceType?: string; metal?: string },
+    settings: ReturnType<MarketingPhotoshootService['settingsOf']>,
+  ): Promise<PhotoshootView> {
+    const item = product.item;
+    const piece: PhotoshootPiece = item
+      ? describePiece({
+          name: [about.pieceType, item.itemName].filter(Boolean).join(' '),
+          category: item.categoryName,
+          metal: about.metal ?? item.metalType,
+          purity: item.purity,
+        })
+      : describePiece({ name: [about.pieceType, product.title].filter(Boolean).join(' '), metal: about.metal });
     const shoot = await this.shoots.create({
       userId,
-      title: title.slice(0, 255),
-      inventoryItemId,
+      title: product.title.slice(0, 255),
+      inventoryItemId: item?.id ?? null,
       sourceImageKey: '',
+      referenceImageKeys: [],
       piece,
-      setting,
-      model,
-      outfit,
-      aspect,
-      imageMode,
+      ...settings,
       status: EPhotoshootStatus.Generating,
     });
+    let sourceImageKey = '';
     try {
-      const sourceImageKey = await this.storage.writeAsync(
-        keys.source(userId, shoot.id, image.ext),
-        image.data,
-        `image/${image.ext === 'jpg' ? 'jpeg' : image.ext}`,
+      sourceImageKey = await this.storage.writeAsync(
+        keys.source(userId, shoot.id, product.main.ext),
+        product.main.data,
+        `image/${product.main.ext === 'jpg' ? 'jpeg' : product.main.ext}`,
       );
-      await this.shoots.update(shoot.id, { sourceImageKey });
+      const referenceImageKeys = await storeReferences(
+        this.storage,
+        (n, ext) => keys.reference(userId, shoot.id, n, ext),
+        product.references,
+      );
+      await this.shoots.update(shoot.id, { sourceImageKey, referenceImageKeys });
     } catch (err) {
+      if (sourceImageKey) await this.storage.removeAsync(sourceImageKey).catch(() => false);
       await this.shoots.delete(shoot.id);
       throw err;
     }
@@ -160,7 +192,7 @@ export class MarketingPhotoshootService {
         photoshootId: shoot.id,
         index,
         kind,
-        prompt: buildShotPrompt(kind, piece, { setting }),
+        prompt: buildShotPrompt(kind, piece, { setting: settings.setting }),
         imageKey: null,
         status: EAssetStatus.Pending,
       })),
@@ -265,7 +297,11 @@ export class MarketingPhotoshootService {
       throw new BadRequestException('This photoshoot is generating right now. Delete it once generation finishes.');
     }
     await Promise.all(
-      [shoot.sourceImageKey, ...shots.flatMap((s) => [s.imageKey, s.imageKey && productMaskKey(s.imageKey)])]
+      [
+        shoot.sourceImageKey,
+        ...(shoot.referenceImageKeys ?? []),
+        ...shots.flatMap((s) => [s.imageKey, s.imageKey && productMaskKey(s.imageKey)]),
+      ]
         .filter((k): k is string => !!k)
         .map((k) => this.storage.removeAsync(k).catch(() => false)),
     );
@@ -343,11 +379,13 @@ export class MarketingPhotoshootService {
 
   /** `jobs`: the photoshoot's newest batch of image jobs (one per shot), shown as one notebook status. */
   private async view(shoot: Photoshoot, shots: PhotoshootShot[], jobs: RenderJob[] = []): Promise<PhotoshootView> {
-    const { sourceImageKey, ...rest } = shoot;
+    const { sourceImageKey, referenceImageKeys, ...rest } = shoot;
+    const references = await Promise.all((referenceImageKeys ?? []).map((key) => this.url(key)));
     return {
       ...rest,
       imageJob: kaggleBatchStatus(jobs),
       sourceImageUrl: await this.url(sourceImageKey),
+      referenceImageUrls: references.filter((u): u is string => !!u),
       shots: await Promise.all(
         shots
           .sort((a, b) => a.index - b.index)

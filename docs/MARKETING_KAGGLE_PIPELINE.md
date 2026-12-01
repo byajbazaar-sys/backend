@@ -110,6 +110,28 @@ Example: a user creates a campaign with 4 scenes.
 8. **The worker stays warm.** It keeps the models loaded and asks for more work. With nothing to do it stops after
    the "Keep warm" time (default 45 minutes) to save GPU hours.
 
+## 3a. Products and their photos
+
+A campaign or photoshoot is made from **one product**: an inventory item (all its stored photos — the first is the
+main one) or an uploaded photo, plus optional **reference photos** the jeweller adds to that product (other angles,
+close-ups). Several products are several campaigns / photoshoots, never one with mixed photos.
+
+- **API:** `POST /marketing/campaigns` and `POST /marketing/photoshoots` take one product as before, plus optional
+  `references` (up to 4 uploads). `POST /marketing/campaigns/batch` and `POST /marketing/photoshoots/batch` take
+  `products: [{ inventoryItemId | image, references?, title? (pieceType?, metal? for photoshoots) }]` (1–10) and the
+  shared settings, and return one result per product. Every product's photos are checked before anything is created.
+- **Rules** (`shared/utils/product-photos.ts`): at most 6 photos per product, the jeweller's uploads kept first;
+  duplicates dropped; an item's extra photo that is broken or missing is left out (its main photo must load, as
+  before); an uploaded reference that is not a real JPG / PNG / WEBP of at least 64 px is refused and named.
+  Photoshoots in progress stay capped at 3 per jeweller, so a batch needs room for all its products.
+- **Stored** as `reference_image_keys` (migration `1700000000019`) next to `source_image_key`; the image job passes
+  them as `referenceImageUrls`.
+- **Image notebook:** the main photo stays what the piece is cut out of, and the analyst's planning call (product box,
+  shots) still reads only that photo. One short extra call reads all the photos together (`read_all_photos`) and only
+  fills in what the main photo left open — metal, enamel / stone colours, what the piece is — never overriding it (a
+  different reading is logged). klein keeps its one clean reference (extra raw photos as klein references are untested
+  on the GPU).
+
 ## 4. Image modes: Exact product vs Full AI scene
 
 Users choose per campaign or photoshoot. Stored as `image_mode` (`exact` | `ai`, default `exact`).

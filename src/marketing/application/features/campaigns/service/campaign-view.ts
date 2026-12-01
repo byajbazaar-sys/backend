@@ -4,6 +4,8 @@ import { KaggleJobStatusView } from '../../kaggle';
 
 export interface CampaignView extends MarketingCampaign {
   sourceImageUrl?: string;
+  /** The product's other photos (references), in order. */
+  referenceImageUrls?: string[];
   mergedVideoUrl?: string;
   /** First ready scene image, for lists. */
   coverImageUrl?: string;

@@ -16,7 +16,7 @@ import { ThrottlerGuard } from '@nestjs/throttler';
 import { EUserType, Identity, IIdentity, RolesGuard, UserAuthGuard } from '@shared-libs';
 import { plainToInstance } from 'class-transformer';
 
-import { CreatePhotoshootRequestModel, PhotoshootResponseModel } from './models';
+import { CreatePhotoshootBatchRequestModel, CreatePhotoshootRequestModel, PhotoshootResponseModel } from './models';
 import { MarketingPhotoshootService } from './service';
 import { MARKETING_ADMIN_GROUP } from '../../shared/utils/customer-text';
 /** Admins also get the raw render details; customers get neutral text. */
@@ -40,6 +40,13 @@ export class MarketingPhotoshootController {
   })
   async create(@Identity() identity: IIdentity, @Body() body: CreatePhotoshootRequestModel) {
     return out(await this.photoshoots.create(identity.userId, body), identity);
+  }
+
+  @Post('batch')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({ summary: 'Several products at once: one photoshoot per product, each from its own photos' })
+  async createMany(@Identity() identity: IIdentity, @Body() body: CreatePhotoshootBatchRequestModel) {
+    return (await this.photoshoots.createMany(identity.userId, body)).map((p) => out(p, identity));
   }
 
   @Get()

@@ -7,6 +7,8 @@ export interface Photoshoot {
   title: string;
   inventoryItemId: string | null;
   sourceImageKey: string;
+  /** Other photos of the same product (the item's other photos, the jeweller's uploads): help read the piece. */
+  referenceImageKeys?: string[];
   /** What the piece is, used to describe it to the image model (keeps metal / design faithful). */
   piece: PhotoshootPiece;
   setting: string;

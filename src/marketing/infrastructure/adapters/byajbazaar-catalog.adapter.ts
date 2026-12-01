@@ -58,6 +58,7 @@ export class ByajBazaarCatalogAdapter implements IMarketingCatalog {
       grossWeight: grams(item.grossWeight),
       hallmarked: !!item.huid?.trim(),
       imageKey: item.imageUrls?.find(Boolean),
+      imageKeys: (item.imageUrls ?? []).filter((url): url is string => !!url?.trim()),
     };
   }
 

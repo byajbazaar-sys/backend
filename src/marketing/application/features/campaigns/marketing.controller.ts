@@ -19,6 +19,7 @@ import { EUserType, Identity, IIdentity, RolesGuard, UserAuthGuard } from '@shar
 import { plainToInstance } from 'class-transformer';
 
 import {
+  CreateCampaignBatchRequestModel,
   CreateCampaignRequestModel,
   MarketingBrandResponseModel,
   MarketingCampaignResponseModel,
@@ -52,6 +53,17 @@ export class MarketingController {
   @ApiOperation({ summary: 'Start a campaign: 5 scene images + 5 videos (5 s each, every clip a reel)' })
   async create(@Identity() identity: IIdentity, @Body() body: CreateCampaignRequestModel) {
     return out(MarketingCampaignResponseModel, await this.campaigns.create(identity.userId, body), identity);
+  }
+
+  @Post('campaigns/batch')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({
+    summary: 'Several products at once: one campaign per product, each from its own photos (never mixed)',
+  })
+  async createMany(@Identity() identity: IIdentity, @Body() body: CreateCampaignBatchRequestModel) {
+    return (await this.campaigns.createMany(identity.userId, body)).map((c) =>
+      out(MarketingCampaignResponseModel, c, identity),
+    );
   }
 
   @Get('campaigns')
