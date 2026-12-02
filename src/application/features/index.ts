@@ -1,5 +1,6 @@
 export * from './api-access';
 export * from './auth';
+export * from './bill-checks';
 export * from './cloudflare-accounts';
 export * from './customers';
 export * from './deposits';

@@ -2,6 +2,7 @@ import { JwtService } from '@nestjs/jwt';
 
 import { SettingsApiController } from './api-access';
 import { AuthController } from './auth';
+import { BillChecksController, BillChecksInternalController, BillChecksService } from './bill-checks';
 import { CloudflareAccountsAdminController, CloudflareAccountsAdminService } from './cloudflare-accounts';
 import { CustomersController } from './customers';
 import { DepositsController } from './deposits';
@@ -51,6 +52,8 @@ import { WhatsAppController, WhatsAppWebhookController } from './whatsapp';
 export const Controllers = [
   UsersController,
   AuthController,
+  BillChecksController,
+  BillChecksInternalController,
   CustomersController,
   LoansController,
   TransactionsController,
@@ -109,4 +112,5 @@ export const Services = [
   VendorsService,
   VendorCatalogueService,
   PurchasesService,
+  BillChecksService,
 ];

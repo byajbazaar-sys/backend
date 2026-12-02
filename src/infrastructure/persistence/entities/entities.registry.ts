@@ -1,6 +1,7 @@
 import { ApiAccessTokenEntity } from './api-access-token.entity';
 import { ApiConfigurationEntity } from './api-configuration.entity';
 import { BillLogEntity } from './bill-log.entity';
+import { BillCheckEntity } from './bill-check.entity';
 import { CloudflareAccountEntity } from './cloudflare-account.entity';
 import { CouponRedemptionEntity } from './coupon-redemption.entity';
 import { CouponEntity } from './coupon.entity';
@@ -78,6 +79,7 @@ export const ENTITIES = [
   WebSocketConnectionEntity,
   SalesBillEntity,
   BillLogEntity,
+  BillCheckEntity,
   SalesBillItemEntity,
   MetalRateEntity,
   ApiConfigurationEntity,

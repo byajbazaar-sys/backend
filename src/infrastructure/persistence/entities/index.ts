@@ -28,6 +28,7 @@ export * from './refund.entity';
 export * from './sales-bill-item.entity';
 export * from './sales-bill.entity';
 export * from './bill-log.entity';
+export * from './bill-check.entity';
 export * from './seed.entity';
 export * from './subscription.entity';
 export * from './support-request.entity';
