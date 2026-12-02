@@ -170,11 +170,13 @@ export class MarketingCampaignsService {
     const listed = await this.campaigns.listForUser(userId, 30);
     const campaigns = await Promise.all(listed.map((campaign) => this.reconcileFinishedCampaign(campaign)));
     const jobs = await this.jobs.latestForCampaigns(campaigns.map((c) => c.id));
+    // With scenes: each scene clip and image is its own library item (the feed, and the Instagram schedule picker,
+    // list them). Without them only campaigns with an older merged film showed up as reels there.
     return Promise.all(
       campaigns.map((c) =>
         this.view(
           c,
-          false,
+          true,
           jobs.filter((j) => j.campaignId === c.id),
         ),
       ),
