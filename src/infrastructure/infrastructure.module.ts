@@ -1,6 +1,6 @@
 import { Global, Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { TypeOrmModule } from '@nestjs/typeorm';
+import { getRepositoryToken, TypeOrmModule } from '@nestjs/typeorm';
 import { AES_ENCRYPT_SERVICE, IDbOptions } from '@shared-libs';
 
 import {
@@ -89,7 +89,11 @@ import {
   VENDOR_CATALOGUE_REPOSITORY,
   PURCHASES_REPOSITORY,
   VENDOR_STOCK_PORT,
+  BILL_CHECKS_REPOSITORY,
+  BILL_CHECKS_VENDOR_REPOSITORY,
+  BILL_CHECKS_PURCHASE_REPOSITORY,
 } from '../application';
+import { BillCheckEntity, PurchaseEntity, VendorEntity } from './persistence/entities';
 import { AppIntegrityService } from './app-integrity';
 import { LambdaFunctionInvoker } from './aws-lambda';
 import { CRON_SERVICES } from './cron';
@@ -275,6 +279,9 @@ import { WebSocketMessageService } from './websocket';
     { provide: VENDOR_CATALOGUE_REPOSITORY, useClass: VendorCatalogueRepository },
     { provide: PURCHASES_REPOSITORY, useClass: PurchasesRepository },
     { provide: VENDOR_STOCK_PORT, useClass: VendorInventoryStockAdapter },
+    { provide: BILL_CHECKS_REPOSITORY, useExisting: getRepositoryToken(BillCheckEntity) },
+    { provide: BILL_CHECKS_VENDOR_REPOSITORY, useExisting: getRepositoryToken(VendorEntity) },
+    { provide: BILL_CHECKS_PURCHASE_REPOSITORY, useExisting: getRepositoryToken(PurchaseEntity) },
     {
       provide: SUBSCRIPTIONS_REPOSITORY,
       useClass: SubscriptionsRepository,
@@ -502,6 +509,9 @@ import { WebSocketMessageService } from './websocket';
     },
   ],
   exports: [
+    BILL_CHECKS_REPOSITORY,
+    BILL_CHECKS_VENDOR_REPOSITORY,
+    BILL_CHECKS_PURCHASE_REPOSITORY,
     UNIT_OF_WORK,
     USERS_REPOSITORY,
     CUSTOMERS_REPOSITORY,

@@ -2,17 +2,24 @@ import {
   BadGatewayException,
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { Repository } from 'typeorm';
 
 import { BillCheckEntity } from '../../../infrastructure/persistence/entities/bill-check.entity';
 import { PurchaseEntity } from '../../../infrastructure/persistence/entities/purchase.entity';
 import { VendorEntity } from '../../../infrastructure/persistence/entities/vendor.entity';
+import {
+  BILL_CHECKS_PURCHASE_REPOSITORY,
+  BILL_CHECKS_REPOSITORY,
+  BILL_CHECKS_VENDOR_REPOSITORY,
+  IBillChecksPurchaseRepository,
+  IBillChecksRepository,
+  IBillChecksVendorRepository,
+} from './i-bill-checks.repository';
 import {
   BillCheckDocumentsModel,
   BillCheckDocumentIdsModel,
@@ -57,9 +64,9 @@ type HistoryAction =
 @Injectable()
 export class BillChecksService {
   constructor(
-    @InjectRepository(BillCheckEntity) private readonly checks: Repository<BillCheckEntity>,
-    @InjectRepository(VendorEntity) private readonly vendors: Repository<VendorEntity>,
-    @InjectRepository(PurchaseEntity) private readonly purchases: Repository<PurchaseEntity>,
+    @Inject(BILL_CHECKS_REPOSITORY) private readonly checks: IBillChecksRepository,
+    @Inject(BILL_CHECKS_VENDOR_REPOSITORY) private readonly vendors: IBillChecksVendorRepository,
+    @Inject(BILL_CHECKS_PURCHASE_REPOSITORY) private readonly purchases: IBillChecksPurchaseRepository,
   ) {}
 
   async list(shopId: string, query: ListBillChecksModel) {
