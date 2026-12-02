@@ -60,6 +60,7 @@ import {
 import { LoansFilterOptions, LoansDownloadFilterOptions, LoanStatsFilterOptions } from './options';
 import { buildNewLoan, ILoanService, LOAN_SERVICE } from './service';
 import { ExportFormat } from '../../shared';
+import { ITransactionService, TRANSACTION_SERVICE } from '../transactions/service/i-transaction.service';
 
 @ApiTags('loans')
 @ApiBearerAuth('user')
@@ -69,6 +70,7 @@ export class LoansController {
   constructor(
     @InjectPinoLogger(LoansController.name) private readonly logger: PinoLogger,
     @Inject(LOAN_SERVICE) private readonly loanService: ILoanService,
+    @Inject(TRANSACTION_SERVICE) private readonly transactionService: ITransactionService,
   ) {}
 
   @Post()
@@ -87,7 +89,18 @@ export class LoansController {
   ): Promise<LoanResponseModel> {
     console.log('files=>', files);
     const loanData = buildNewLoan(body, identity.userId, files.loanItemImages);
-    const loan = await this.loanService.create(loanData);
+    let loan = await this.loanService.create(loanData);
+    if (body.firstDuePaid && loan.id) {
+      try {
+        // The loan already exists: a failure here must not make the client retry and create it twice.
+        if (await this.transactionService.payFirstDue(loan.id, identity.userId, body.firstDuePaidIn)) {
+          const updated = await this.loanService.getById(loan.id, identity.userId);
+          loan = { ...loan, ...updated, loanItems: updated.loanItems?.length ? updated.loanItems : loan.loanItems };
+        }
+      } catch (err) {
+        this.logger.error({ err, loanId: loan.id }, 'Loan created but first installment could not be marked paid');
+      }
+    }
     console.log('loan=>', loan);
     return plainToInstance(LoanResponseModel, loan, {
       excludeExtraneousValues: true,

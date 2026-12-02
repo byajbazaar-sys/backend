@@ -49,7 +49,7 @@ import {
   EInterestCalculationMethod,
   assertLoanVersion,
 } from '../../loans';
-import { ETransactionLogAction, ETransactionType } from '../enums';
+import { ETransactionLogAction, ETransactionPaidIn, ETransactionType } from '../enums';
 import { TransactionsFilterOptions, TransactionsDownloadFilterOptions, DuesFilterOptions } from '../options';
 
 @Injectable()
@@ -825,6 +825,36 @@ export class TransactionService implements ITransactionService {
     const due = new Date(dueDate);
     due.setHours(0, 0, 0, 0);
     return due < today ? EDueType.PAST_DUE : EDueType.UPCOMING_DUE;
+  }
+
+  async payFirstDue(
+    loanId: string,
+    createdBy: string,
+    paidIn: ETransactionPaidIn = ETransactionPaidIn.CASH,
+  ): Promise<Transaction | null> {
+    const unpaid = await this.duesRepo.findByLoanIdAndType(loanId, [
+      EDueType.UPCOMING_DUE,
+      EDueType.PAST_DUE,
+      EDueType.OVERDUE,
+    ]);
+    const first = [...unpaid].sort((a, b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime())[0];
+    if (!first?.id) return null;
+
+    const loan = await this.loansRepo.findById(loanId, createdBy);
+    if (!loan) throw new NotFoundException('Loan not found');
+    // Collected when the loan is given: date it the start day (today, or a back-dated start).
+    const startKey = loan.createdAt ? this.businessDateKey(new Date(loan.createdAt)) : undefined;
+    const paidAt = startKey && startKey < this.businessDateKey(new Date()) ? startKey : undefined;
+
+    return this.create({
+      loanId,
+      dueId: first.id,
+      amount: Number(first.dueAmount),
+      transactionType: ETransactionType.DUE_PAYMENT,
+      paidIn,
+      createdBy,
+      ...(paidAt ? { paidAt: paidAt as unknown as Date } : {}),
+    } as Transaction);
   }
 
   async getDueById(id: string, createdBy: string): Promise<Due> {

@@ -2,6 +2,7 @@ import { Paged } from '@shared-libs';
 
 import { Due } from '../../../shared';
 import { Transaction, TransactionLog, UpdateTransactionData } from '../domain';
+import { ETransactionPaidIn } from '../enums';
 import { TransactionsFilterOptions, TransactionsDownloadFilterOptions, DuesFilterOptions } from '../options';
 
 export const TRANSACTION_SERVICE = 'ITransactionService';
@@ -22,4 +23,9 @@ export interface ITransactionService {
   getDues(params: DuesFilterOptions): Promise<Paged<Due>>;
   getDueById(id: string, createdBy: string): Promise<Due>;
   updateDues(): Promise<number>;
+  /**
+   * Pay a new loan's first installment (earliest unpaid due) as a normal due payment dated the loan start.
+   * Returns null when the loan has no unpaid due.
+   */
+  payFirstDue(loanId: string, createdBy: string, paidIn?: ETransactionPaidIn): Promise<Transaction | null>;
 }

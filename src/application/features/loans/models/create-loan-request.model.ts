@@ -1,8 +1,20 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { INTEREST_PERCENTAGE_MAX, TENURE_MAX } from '@shared-libs';
-import { Expose, Type } from 'class-transformer';
-import { IsString, IsNotEmpty, IsNumber, IsEnum, Min, Max, IsUUID, IsOptional, IsDateString } from 'class-validator';
+import { Expose, Transform, Type } from 'class-transformer';
+import {
+  IsString,
+  IsNotEmpty,
+  IsNumber,
+  IsEnum,
+  Min,
+  Max,
+  IsUUID,
+  IsOptional,
+  IsDateString,
+  IsBoolean,
+} from 'class-validator';
 
+import { ETransactionPaidIn } from '../../transactions/enums/e-transaction-paid-in';
 import { ELoanTenureType, EInterestCalculationMethod, EInterestType } from '../enums';
 import { CreateLoanItemRequestModel } from './create-loan-item-request.model';
 
@@ -62,6 +74,26 @@ export class CreateLoanRequestModel {
   @IsEnum(EInterestType)
   @IsNotEmpty()
   interestType: EInterestType;
+
+  @Expose()
+  @ApiPropertyOptional({
+    description:
+      'Create the dues with the first installment already paid (recorded as a due payment on the start date). Defaults to unpaid.',
+    example: false,
+  })
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  firstDuePaid?: boolean;
+
+  @Expose()
+  @ApiPropertyOptional({
+    enum: ETransactionPaidIn,
+    description: 'How the first installment was paid when firstDuePaid is set. Defaults to Cash.',
+  })
+  @IsOptional()
+  @IsEnum(ETransactionPaidIn)
+  firstDuePaidIn?: ETransactionPaidIn;
 
   @Expose()
   @ApiProperty({ description: 'Loan items', type: [CreateLoanItemRequestModel] })
